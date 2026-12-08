@@ -56,7 +56,7 @@ class AgainstFakeMod(unittest.TestCase):
     def test_status_human_and_json(self):
         r = self.cli("status")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("minecraft: 26.3", r.stdout)
+        self.assertIn("minecraft: 26.4", r.stdout)
         r = self.cli("status", "--json")
         self.assertEqual(json.loads(r.stdout)["screen"], "net.minecraft.client.gui.screens.TitleScreen")
 
@@ -177,7 +177,7 @@ class Lifecycle(unittest.TestCase):
     def test_start_twice_then_stop(self):
         r = self.cli("start", "--timeout", "30")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("minecraft: 26.3", r.stdout)
+        self.assertIn("minecraft: 26.4", r.stdout)
         state = json.loads((self.project / ".block-scraper" / "client.json").read_text())
         self.assertEqual(state["port"], self.port)
         self.assertIsNotNone(state["gamePid"])

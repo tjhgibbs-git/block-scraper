@@ -54,7 +54,7 @@ jobs:
         if: failure()
         run: |
           echo "--- .block-scraper/client.log (tail)"; tail -n 120 .block-scraper/client.log || true
-          jar=~/.gradle/caches/fabric-loom/26.3/minecraft-merged.jar
+          jar=~/.gradle/caches/fabric-loom/26.4/minecraft-merged.jar
           javap -cp "$jar" net.minecraft.client.input.MouseButtonEvent net.minecraft.client.gui.components.events.GuiEventListener \
             net.minecraft.client.gui.GuiGraphicsExtractor | grep -vE 'lambda\$' || true
           echo "--- private boolean fields (HUD flag)"

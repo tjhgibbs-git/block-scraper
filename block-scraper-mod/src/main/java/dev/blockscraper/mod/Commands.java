@@ -421,7 +421,7 @@ final class Commands {
 				if (screen == null) {
 					return false;
 				}
-				KeyEvent event = new KeyEvent(key.getValue(), SDLKeyboard.SDL_GetKeyFromScancode(key.getValue(), (short) 0, false), mods);
+				KeyEvent event = new KeyEvent(key.getValue(), SDLKeyboard.SDL_GetKeyFromScancode(key.getValue(), (short) 0, false), mods, false);
 				screen.keyPressed(event);
 				screen.keyReleased(event);
 				return true;
@@ -521,7 +521,7 @@ final class Commands {
 		o.addProperty("h", w.getHeight());
 		o.addProperty("text", w.getMessage().getString());
 		o.addProperty("active", w.active);
-		o.addProperty("visible", w.visible);
+		o.addProperty("visible", w.isVisible());
 		o.addProperty("focused", w.isFocused());
 		o.addProperty("hovered", w.isHovered());
 		if (w instanceof EditBox box) {

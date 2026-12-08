@@ -49,6 +49,11 @@ Added: `mouse down|up`, `drag`, `record` (GIF/MP4 via ffmpeg), `world --creative
 - Fabric's gametest runner crashes the game if the session doesn't end on the title screen with no world,
   so `Commands.cleanUp` restores that before returning.
 
+## Things learned porting to Minecraft 26.4
+
+- `KeyEvent` gained a fourth component: `new KeyEvent(key, keycode, modifiers, repeat)`.
+- `AbstractWidget.visible` is now `protected`; read it with `isVisible()`.
+
 ## Not verified yet
 
 - Running with the enable flag unset: inert by construction (Fabric only calls gametest entrypoints with

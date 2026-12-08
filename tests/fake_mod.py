@@ -33,7 +33,7 @@ class FakeMod:
         if cmd == "ping":
             return "pong"
         if cmd == "status":
-            return {"minecraft": "26.3", "pid": os.getpid(), "screen": self.screen,
+            return {"minecraft": "26.4", "pid": os.getpid(), "screen": self.screen,
                     "width": self.size[0], "height": self.size[1]}
         if cmd == "open":
             if a["id"] != "sample-config":

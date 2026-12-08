@@ -46,8 +46,8 @@ public class SampleConfigScreen extends Screen {
 	}
 
 	@Override
-	public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
-		super.extractRenderState(graphics, mouseX, mouseY, delta);
+	public void extractRenderState(GuiGraphicsExtractor graphics) {
+		super.extractRenderState(graphics);
 		// Accent colour (ARGB). Change it and run `block-scraper reload` to see hot reload work.
 		int accent = 0xFF3FA9F5;
 		int x = width / 2 - 110;

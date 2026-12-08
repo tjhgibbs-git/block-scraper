@@ -8,7 +8,7 @@ hot-reload it and look at the result without restarting the game.
 edit code → ./block-scraper reload → ./block-scraper shot shots/x.png → look at the PNG → repeat
 ```
 
-Stack: Minecraft 26.3, Fabric Loader 0.20.1, Fabric API 0.165.0+26.3, Loom 1.19, Java 25 (see `gradle.properties`).
+Stack: Minecraft 26.4, Fabric Loader 0.20.1, Fabric API 0.169.2+26.4, Loom 1.19, Java 25 (see `gradle.properties`).
 
 ## Quickstart
 
@@ -116,4 +116,4 @@ scripts/e2e.sh                              # milestones M1–M4 against the rea
 
 CI (`.github/workflows/block-scraper.yml`) runs all three on ubuntu-latest and uploads the PNGs as artifacts.
 
-See [AGENTS.md](AGENTS.md) for the loop written for coding agents, and [HANDOFF.md](HANDOFF.md) for what's verified, what isn't, and what changed in Minecraft 26.3.
+See [AGENTS.md](AGENTS.md) for the loop written for coding agents, and [HANDOFF.md](HANDOFF.md) for what's verified, what isn't, and what changed in Minecraft 26.3 and 26.4.
