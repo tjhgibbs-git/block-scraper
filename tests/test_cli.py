@@ -114,6 +114,122 @@ class AgainstFakeMod(unittest.TestCase):
         self.assertEqual(r.returncode, 2)
         self.assertIn("can't be recorded", r.stderr)
 
+    def received(self, *names):
+        with socket.create_connection(("127.0.0.1", self.port)) as s:
+            s.sendall(b'{"id": 1, "cmd": "received", "args": {}}\n')
+            log = json.loads(s.makefile().readline())["result"]
+        return [(c, a) for c, a in log if c in names]
+
+    def write(self, name, spec):
+        (self.tmp / name).write_text(spec if isinstance(spec, str) else json.dumps(spec))
+        return name
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
+    def test_video_records_scenes_in_game_time(self):
+        story = self.write("story.json", {
+            "output": "out/demo.mp4", "size": "854x480", "setup": ["open sample-config", "wait 50"],
+            "scenes": [{"name": "Walk", "do": ["hold w", "look 90 0 --ticks 10", "release w"]},
+                       {"name": "Rest", "do": [{"pause": 1.5}, {"sh": "echo hi > side.txt"}]}]})
+        r = self.cli("--json", "video", story, "--fps", "40")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        result = json.loads(r.stdout)
+        # 1 starting tick + 10 + 30 ticks at 2 frames each; the setup isn't recorded.
+        self.assertEqual((result["frames"], result["fps"]), (82, 40))
+        self.assertEqual([(s["name"], s["frame"]) for s in result["scenes"]], [("Walk", 2), ("Rest", 22)])
+        self.assertGreater((self.tmp / "out" / "demo.mp4").stat().st_size, 0)
+        self.assertTrue((self.tmp / "out" / "demo.sheet.png").exists())
+        self.assertEqual((result["sheetFrames"][0], result["sheetFrames"][-1], len(result["sheetFrames"])), (0, 81, 9))
+        self.assertTrue((self.tmp / "side.txt").exists())
+        self.assertEqual([a["width"] for _, a in self.received("size")], [854, 1280], "size is restored")
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
+    def test_video_failure_stops_recording_and_keeps_what_it_has(self):
+        self.write("steps.txt", "hold w\nwait 5\nwait-for --text never\nwait 5\n")
+        r = self.cli("video", "steps.txt", "-o", "fail.gif", "--no-frames")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("step 3: wait-for --text never", r.stderr)
+        self.assertTrue((self.tmp / "fail.gif").exists())
+        self.assertFalse((self.tmp / "fail.gif.frames").exists())
+        self.assertEqual(len(self.received("record-stop")), 1)
+        self.assertEqual(self.received("release"), [("release", {"key": "all"})])
+
+    def test_video_checks_the_whole_storyboard_before_touching_the_game(self):
+        for spec, message in (({"output": "a.mp4", "scenes": [{"do": ["wait 5", "clik 1 2"]}]}, "step 2: bad command: clik 1 2"),
+                              ({"output": "a.mp4", "scenes": [{"do": ["record a b"]}]}, "can't be used here"),
+                              ({"output": "a.mp4", "scenes": [{"do": ["look 5"]}]}, "look needs YAW PITCH"),
+                              ({"output": "a.mp4", "fps": 30, "scenes": [{"do": ["wait 5"]}]}, "fps 30"),
+                              ({"output": "a.avi", "scenes": [{"do": ["wait 5"]}]}, ".mp4, .webm or .gif"),
+                              ({"output": "a.mp4", "sceens": []}, "unknown key sceens"),
+                              ({"scenes": [{"do": ["wait 5"]}]}, "no `output:`")):
+            r = self.cli("video", self.write("s.json", spec))
+            self.assertEqual(r.returncode, 2, r.stderr)
+            self.assertIn(message, r.stderr)
+        self.assertEqual(self.received("wait", "size", "record-start", "status"), [])
+
+    def test_multi_matrix_skips_impossible_scales_and_restores(self):
+        shots = self.write("shots.json", [{"output": "m/{size}-{scale}-{lang}.png", "open": "sample-config", "args": {"n": 1},
+                                           "size": ["854x480", "1920x1080"], "scale": [2, 4], "lang": ["en_us", "de_de"]},
+                                          {"output": "crop.png", "text": "Done", "padding": 3}])
+        r = self.cli("--json", "multi", shots)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        result = json.loads(r.stdout)
+        self.assertEqual((len(result["shots"]), len(result["skipped"])), (7, 2))
+        self.assertTrue((self.tmp / "m" / "1920x1080-4-de_de.png").exists())
+        crop = self.received("shot")[-1][1]
+        self.assertEqual((crop["text"], crop["padding"]), ("Done", 3))
+        status = json.loads(self.cli("--json", "status").stdout)
+        self.assertEqual((status["width"], status["guiScaleSetting"], status["lang"]), (1280, 0, "en_us"))
+
+        r = self.cli("--json", "multi", shots, "-n", "-o", "crop.png")
+        self.assertEqual(json.loads(r.stdout)["skipped"], [{"output": "crop.png", "why": "exists"}])
+        self.assertEqual(self.cli("multi", shots, "-o", "nope.png").returncode, 2)
+
+    def test_multi_rejects_outputs_that_overwrite_each_other(self):
+        r = self.cli("multi", self.write("s.json", [{"output": "a.png", "scale": [1, 2]}]))
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("written twice", r.stderr)
+
+    def test_yaml_specs(self):
+        spec = self.write("s.yml", "- output: a.png\n  open: sample-config\n  do:\n    - pause: 1\n")
+        r = self.cli("multi", spec)
+        try:
+            import yaml  # noqa: F401
+        except ImportError:
+            self.assertIn("PyYAML", r.stderr)
+            return
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.received("wait"), [("wait", {"ticks": 20})])
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
+    def test_sheet_mixes_sizes(self):
+        self.cli("shot", "a.png")
+        self.cli("shot", "b.png", "--size", "400x900")
+        r = self.cli("sheet", "sheet.png", "a.png", "b.png", "a.png", "b.png")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        header = (self.tmp / "sheet.png").read_bytes()[16:24]
+        self.assertEqual(struct.unpack(">II", header), (3 * 488, 2 * 278))
+
+    def test_command_check(self):
+        self.assertIn("said", self.cli("command", "say hi", "--check").stdout)
+        self.assertEqual(self.cli("command", "execute if entity @e").returncode, 0)
+        self.assertEqual(self.cli("command", "execute if entity @e", "--check").returncode, 1)
+
+    def test_datapack_and_problems_exit_codes(self):
+        self.assertIn("file/good loaded", self.cli("datapack", "good").stdout)
+        r = self.cli("datapack", "bad")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("ERROR [ServerFunctionLibrary] Failed to load function demo:bad", r.stderr)
+        self.assertEqual(self.cli("problems", "--fail").returncode, 1)
+        self.assertEqual(self.cli("problems", "--fail", "--errors").returncode, 0)
+
+    def test_input_arguments(self):
+        self.cli("look", "-90", "10", "--ticks", "5")
+        self.cli("look", "--at", "-1", "64", "2.5")
+        self.cli("wait-for", "--command", "execute if entity @p", "--timeout", "7")
+        self.assertEqual(self.received("look", "wait-for"), [
+            ("look", {"yaw": -90.0, "pitch": 10.0, "ticks": 5}), ("look", {"at": "-1.0 64.0 2.5", "ticks": 0}),
+            ("wait-for", {"kind": "command", "value": "execute if entity @p", "timeout": 7})])
+
     def test_widgets_table(self):
         r = self.cli("widgets")
         self.assertIn("Button", r.stdout)

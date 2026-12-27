@@ -1,6 +1,6 @@
 ---
 name: block-scraper
-description: See and drive a running Minecraft (Fabric) dev client to iterate on GUI code. Use for any work on a Minecraft screen, widget, tooltip, HUD or inventory layout in this repo, when asked to screenshot the game, check how a screen looks, or verify a UI change visually. Covers starting the client, opening registered screens, clicking/typing, taking PNG shots, hot reloading code, and checking layout at other sizes, scales and languages.
+description: See and drive a running Minecraft (Fabric) dev client to iterate on GUI code. Use for any work on a Minecraft screen, widget, tooltip, HUD or inventory layout in this repo, when asked to screenshot the game, check how a screen looks, or verify a UI change visually. Also use to record videos of scripted input sequences, and to load and test datapacks or gameplay changes in a real world. Covers starting the client, opening registered screens, clicking/typing, taking PNG shots, hot reloading code, and checking layout at other sizes, scales and languages.
 ---
 
 # block-scraper: look at the game, edit, look again
@@ -46,10 +46,17 @@ Reuse the running client across edits; don't `stop`/`start` between iterations. 
 | `key <name>` / `type <text>` | `escape`, `enter`, `tab`, `shift+tab`, `ctrl+a`, `f3`, letters…; `type` goes to the focused widget |
 | `wait <ticks>` | Advance the game (animations, delayed state) |
 | `shot <out.png> [--size WxH] [--wait-frames N]` | Render and save; `--size` resizes for this shot only (layout included) |
+| `video <story.yml\|.json\|.txt> [-o out.mp4] [--fps 40]` | Film a scripted input sequence at game speed; also writes a contact sheet PNG |
+| `multi <shots.yml> [--sheet s.png]` / `sheet <out> <pngs>` | Many shots from one file, with size × scale × lang matrices / contact sheet of PNGs |
+| `hold <key>` / `release <key>\|all` | Keys and `mouse.left\|right` that stay down across commands (walking, mining) |
+| `look <yaw> <pitch> [--ticks N]` / `look --at x y z` | Turn the player |
+| `wait-for --text\|--no-text\|--screen\|--message\|--command <v>` | Advance until true, fail after `--timeout` ticks |
+| `datapack <dir\|zip>` | (Re)load a datapack in the world; exit 1 and the parse errors if anything failed |
+| `player` / `messages` / `problems` | Player state / chat, action bar, titles / logged warnings and errors (`--clear`, `--errors`, `--fail`) |
 | `record <out.gif> <script> [--size WxH] [--fps N]` | Animated demo of a script (e.g. a slider drag); look at a few frames in `<out>.frames/` to check it |
 | `size <w>x<h>` / `scale <n>` / `lang <code>` | Window size, GUI scale (0 = auto), language (e.g. `de_de`) |
 | `world [--flat\|--normal] [--creative]` / `leave` / `hud on\|off` | Throwaway singleplayer world (flat, seed 1, frozen time), F1 |
-| `command <text>` | Server command with full permissions, e.g. `command 'tp @a 0 -60 0 facing 0 -60 10'` |
+| `command <text> [--check]` | Server command with full permissions; prints its output, `--check` exits 1 if it fails, e.g. `command 'tp @a 0 -60 0 facing 0 -60 10'` |
 | `reload [--resources] [--no-build] [--no-reopen]` | Rebuild + hot swap; `--resources` for textures/lang/sprites |
 | `run steps.txt` | One command per line, `#` comments, stops at the first error |
 | `log` | Tail of the client log: stack traces, crashes |
@@ -74,6 +81,52 @@ clicking it.
 Check `widgets` again after a click to confirm state changed (text, `active`, `focused`, EditBox value) rather
 than inferring it.
 
+## Keep verification cheap
+
+Images cost tokens, and a video is hundreds of them. Use the first of these that settles the question:
+
+1. **Text**: `command '<execute if ...>' --check`, `wait-for`, `widgets`, `player`, `messages`, `problems`.
+2. **One screenshot**: `shot`, cropped with `--text "Label"` or `--region X,Y,W,H` when only one part matters. This is
+   the default for anything static: layout, textures, a HUD, a finished build.
+3. **A video's contact sheet**: only for movement, timing, animation or a sequence of inputs. Read the one `.sheet.png`;
+   `--sheet-frames 4` makes a smaller one.
+4. **A few frames around one moment**: if the sheet leaves something unclear, Read one or two PNGs from
+   `<output>.frames/`, or tile a short range: `./block-scraper sheet shots/zoom.png videos/pad.mp4.frames/0000{30,34,38,42}.png`.
+
+Never Read a whole `.frames/` directory. Don't record a video to check something a still or a command can prove.
+
+## Film behaviour over time
+
+When a still can't show it, write a storyboard (steps are the same command lines) and record it:
+
+```yaml
+output: videos/pad.mp4
+setup: ["world --creative", "datapack ./pack", "messages --clear"]
+scenes:
+  - name: Walk onto the pad
+    do: [hold w, wait-for --message Launched, release w, look 90 40 --ticks 15, pause 1]
+teardown: [leave]
+```
+
+`./block-scraper video story.yml` prints a `.sheet.png`: **Read it, and
+only it, first** (nine frames, left to right, top to bottom; the printed frame numbers match files in
+`<output>.frames/`). Put `wait-for` steps in the scenes so the exit code checks the behaviour too. The video file itself
+is for people. When a step fails, the partial video
+and sheet are still written; look at them first. `--ticks` on `click`, `hover` and `look`, and `--delay` on `type`, make motion visible.
+
+## Test a datapack or gameplay change
+
+```sh
+./block-scraper world --creative
+./block-scraper datapack ./pack                        # after every edit; fix what it reports
+./block-scraper command 'function demo:start'
+./block-scraper command 'execute if score @p points matches 1..' --check    # exit code is the assertion
+./block-scraper messages && ./block-scraper player
+```
+
+A function without `return` reports "no result": assert on its effects instead. `problems --clear` before a step and
+`problems --errors --fail` after it catches exceptions a mod only logs.
+
 ## Check layout beyond the default size
 
 Overflow, clipping and overlap show up at the edges. Before calling a screen done, shoot at least:
@@ -86,7 +139,7 @@ Overflow, clipping and overlap show up at the edges. Before calling a screen don
 ./block-scraper size 1280x720 && ./block-scraper scale 0 && ./block-scraper lang en_us   # restore
 ```
 
-Or batch it with `./block-scraper run` and a steps file (keep it in your scratchpad, not the repo).
+Or do it all with one `multi` file (see `examples/storyboards/layout.yml`), or `./block-scraper run` and a steps file (keep it in your scratchpad, not the repo).
 
 ## Hot reload limits
 
@@ -122,5 +175,5 @@ A new registration adds a lambda (a new method), so it usually needs `./block-sc
 
 ## Housekeeping
 
-Put shots under `shots/` (or your scratchpad); don't commit them. Restore size/scale/lang if you changed them and
+Put shots under `shots/` and videos under `videos/` (or your scratchpad); don't commit them. Restore size/scale/lang if you changed them and
 others will reuse the client. `./block-scraper stop` when finished.

@@ -1,0 +1,7 @@
+{
+  "pack": {
+    "description": "block-scraper sample: a launch pad",
+    "min_format": 129,
+    "max_format": 129
+  }
+}

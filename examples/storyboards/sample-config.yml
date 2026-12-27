@@ -1,0 +1,19 @@
+# ./block-scraper video examples/storyboards/sample-config.yml
+output: videos/sample-config.mp4
+size: 1280x720
+setup:                        # runs first, not recorded
+  - open sample-config
+scenes:
+  - name: Type a name
+    do:
+      - pause: 0.5
+      - click --text Name --ticks 10
+      - type Steve --delay 2
+  - name: Count clicks
+    do:
+      - click --text "Clicked 0 times" --ticks 10
+      - click --text "Clicked 1 times"
+      - wait-for --text "Clicked 2 times"
+      - pause: 1
+teardown:
+  - close

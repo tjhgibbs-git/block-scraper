@@ -1,0 +1,28 @@
+# Loads a datapack, walks onto its launch pad and films what happens.
+# ./block-scraper video examples/storyboards/sample-datapack.yml
+output: videos/sample-datapack.mp4
+size: 854x480
+setup:
+  - world --creative
+  - datapack examples/sample-datapack
+  - command 'gamemode survival @a'
+  - command 'function demo:build' --check
+  - command 'tp @a 0.5 -60 0.5 0 15'
+  - messages --clear
+  - wait 20
+scenes:
+  - name: Walk to the pad
+    do:
+      - hold w
+      - wait-for --message Launched
+      - release w
+  - name: Look around in the air
+    do:
+      - look 90 40 --ticks 15
+      - look 0 10 --ticks 15
+  - name: Land
+    do:
+      - wait-for --command 'execute if entity @p[nbt={OnGround:1b}]'
+      - pause: 0.5
+teardown:
+  - leave

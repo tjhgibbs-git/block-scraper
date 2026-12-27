@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs milestones M1-M4 against a real client and leaves the PNGs in $OUT (default shots/).
+# Runs milestones M1-M5 against a real client and leaves the PNGs in $OUT (default shots/).
 # Used by CI; also a worked example of the loop. Needs Java 25 and, without a display, Xvfb.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -90,6 +90,26 @@ $M open inventory
 $M shot "$OUT/m4-inventory.png"
 $M stats "$OUT/m4-inventory.png" --min-stddev 8 || soft_fail "inventory shot looks blank"
 $M close
+$M leave
+
+step "M5: video, shot matrix, datapack"
+$M video examples/storyboards/sample-config.yml -o "$OUT/m5-config.mp4" --no-frames
+$M multi examples/storyboards/layout.yml --sheet "$OUT/m5-layout.sheet.png"
+# The storyboard itself fails if the pad doesn't launch the player or they never land again.
+$M video examples/storyboards/sample-datapack.yml -o "$OUT/m5-datapack.mp4" --fps 40 --no-frames
+$M world
+before=$($M --json command 'time query gametime' | python3 -c 'import json,sys; print(json.load(sys.stdin)["result"])')
+printf 'wait 30\ncommand "time query gametime"\n' > "$OUT/m5-ticks.txt"
+frames=$($M --json video "$OUT/m5-ticks.txt" -o "$OUT/m5-ticks.mp4" --sheet-frames 0 --no-frames | python3 -c 'import json,sys; print(json.load(sys.stdin)["frames"])')
+after=$($M --json command 'time query gametime' | python3 -c 'import json,sys; print(json.load(sys.stdin)["result"])')
+# One frame per game tick: the first query's own tick is unrecorded, the starting frame belongs to no tick.
+[ "$frames" -eq $((after - before)) ] || soft_fail "video has $frames frames for $((after - before)) game ticks"
+if $M command 'execute if block 0 -61 0 minecraft:air' --check; then soft_fail "command --check passed a failed test"; fi
+$M command 'execute if block 0 -61 0 minecraft:grass_block' --check || soft_fail "command --check failed a passing test"
+broken="$(mktemp -d)/broken"
+cp -r examples/sample-datapack "$broken"
+echo 'giv @s diamond' > "$broken/data/demo/function/typo.mcfunction"
+if $M datapack "$broken"; then soft_fail "a broken function was not reported"; fi
 $M leave
 
 step "done"

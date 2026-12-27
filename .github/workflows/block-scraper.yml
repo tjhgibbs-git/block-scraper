@@ -48,7 +48,7 @@ jobs:
             | grep -E 'class |boolean [a-zA-Z]+;' || true
           echo "--- GuiGraphicsExtractor"
           javap -cp "$jar" net.minecraft.client.gui.GuiGraphicsExtractor | grep -vE 'lambda\$' || true
-      - name: Milestones M1-M4 (headless)
+      - name: Milestones M1-M5 (headless)
         run: scripts/e2e.sh
       - name: Client log and API probe on failure
         if: failure()

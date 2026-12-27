@@ -46,7 +46,7 @@ public final class BlockScraperSession implements FabricClientGameTest {
 			while (true) {
 				CommandQueue.Pending pending = queue.poll(idleTick ? 50 : 250);
 				if (pending == null) {
-					if (idleTick) {
+					if (idleTick && !commands.recording()) {
 						context.waitTick(); // keeps a visible window responsive; costs determinism between commands
 					}
 					continue;

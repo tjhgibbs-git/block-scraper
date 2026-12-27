@@ -1,4 +1,4 @@
-# Iterating on Minecraft UI with block-scraper
+# Iterating on Minecraft UI, mods and datapacks with block-scraper
 
 You can see the game. Use this loop for any GUI work in this repo: look at the screen, change the code, look again.
 
@@ -30,6 +30,17 @@ worked because `reload` succeeded.
 - **Resources** (textures, lang files): `./block-scraper reload --resources`.
 - **Build errors** come back from `reload` with the compiler output. Fix them and reload again.
 - **Screens that need a world** (inventory, HUD work): `./block-scraper world`, then `open inventory` or `hud on|off`.
+- **Use the cheapest evidence that answers the question.** Every image you read costs tokens. In order:
+  1. Text: `command '<execute if ...>' --check`, `wait-for`, `widgets`, `player`, `messages`.
+  2. One `shot`, cropped with `--text` or `--region` when only one part matters.
+  3. `video`, only for movement, timing or animation that a still can't show. Read just the `.sheet.png` first.
+  4. A few single frames from `<output>.frames/`, only around a moment the sheet leaves unclear. Never read them all.
+- **Recording is cheap, looking is not:** a storyboard is also a repeatable input test. If its `wait-for` steps pass, the
+  exit code may be all you need. See `examples/storyboards/`.
+- **Layout matrix in one go:** `./block-scraper multi shots.yml --sheet shots/sheet.png` (sizes × scales × languages).
+- **Datapacks:** `world --creative`, `datapack <dir>` after every edit (exit 1 = something failed to load), then prove the
+  behaviour with `command '<execute if ...>' --check`, `wait-for`, `messages` and `player`, not only a picture.
+- **Wait for conditions, not guesses:** `wait-for --text|--screen|--message|--command ...` instead of `wait 100`.
 - **Batch steps** with `./block-scraper run steps.txt` (one command per line).
 - **Something odd?** `./block-scraper log` shows the end of the client log, where stack traces land.
 - **Done?** `./block-scraper stop`. Leaving it running is fine between edits; that's the point.

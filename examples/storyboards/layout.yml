@@ -1,0 +1,14 @@
+# Every combination of size, scale and language, plus a crop of one widget.
+# ./block-scraper multi examples/storyboards/layout.yml --sheet shots/layout/sheet.png
+- output: shots/layout/{size}-scale{scale}-{lang}.png
+  open: sample-config
+  args: {name: Steve}
+  size: [854x480, 1920x1080]
+  scale: [2, 4]
+  lang: [en_us, de_de]
+- output: shots/layout/counter.png
+  open: sample-config
+  do:
+    - click --text "Clicked 0 times"
+  text: Clicked 1 times
+  padding: 4

@@ -8,7 +8,8 @@ prints the result once the game has finished acting on it.
     block-scraper open sample-config     open a registered screen
     block-scraper shot shots/a.png       save a PNG, print its absolute path
     block-scraper reload                 recompile, hot-swap changed classes, reopen the screen
-    block-scraper record demo.gif s.txt  run a script and record it as an animation
+    block-scraper video story.yml        record a scripted input sequence as a video in game time
+    block-scraper multi shots.yml        take many shots from one file, e.g. every size and language
     block-scraper stop
 
 Run `block-scraper <command> -h` for details. Python 3.9+, standard library only.
@@ -250,6 +251,7 @@ def cmd_start(o):
             raise BlockScraperError("no display and no xvfb-run: install it with scripts/setup-headless.sh")
         cmd = ["xvfb-run", "-a", "-s", "-screen 0 1920x1080x24"] + cmd
         env["SDL_VIDEODRIVER"] = "x11"
+        env.setdefault("SDL_VIDEO_FORCE_EGL", "1")  # with GLX, some Xvfb builds have no visual Minecraft accepts
         env.pop("WAYLAND_DISPLAY", None)
 
     log_path = state_dir(project) / "client.log"
@@ -333,20 +335,30 @@ def cmd_reload(o):
     return result
 
 
+def parse_step(o, line, where, forbidden=("run",), why="can't be used here"):
+    """Parses one script line as if it had been typed after `block-scraper`."""
+    try:
+        sub = build_parser().parse_args(shlex.split(line))
+    except (SystemExit, ValueError):
+        raise BlockScraperError(f"{where}: bad command: {line}", EXIT_USAGE)
+    if sub.command in forbidden:
+        raise BlockScraperError(f"{where}: `{sub.command}` {why}", EXIT_USAGE)
+    sub.port, sub.project_dir, sub.cmd_timeout, sub.json = o.port, o.project_dir, o.cmd_timeout, o.json
+    return sub
+
+
+def script_lines(path):
+    """(line number, command) for each command in a plain-text script; # starts a comment line."""
+    for n, line in enumerate(Path(path).read_text().splitlines(), 1):
+        line = line.strip()
+        if line and not line.startswith("#"):
+            yield n, line
+
+
 def cmd_run(o):
     path = Path(o.script)
-    results = []
-    for n, line in enumerate(path.read_text().splitlines(), 1):
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        try:
-            sub = build_parser().parse_args(shlex.split(line) + (["--json"] if o.json else []), namespace=None)
-        except SystemExit:
-            raise BlockScraperError(f"{path}:{n}: bad command: {line}", EXIT_USAGE)
-        if sub.command == "run":
-            raise BlockScraperError(f"{path}:{n}: scripts cannot call `run`", EXIT_USAGE)
-        sub.port, sub.project_dir = o.port, o.project_dir
+    for n, line in script_lines(path):
+        sub = parse_step(o, line, f"{path}:{n}")
         try:
             result = execute(sub)
         except BlockScraperError as e:
@@ -355,7 +367,6 @@ def cmd_run(o):
             print(f"$ {line}")
         print(render(sub, result))
         sys.stdout.flush()
-        results.append(result)
     return None
 
 
@@ -378,17 +389,8 @@ def cmd_drag(o):
 def record_script(o, frame):
     frame()
     path = Path(o.script)
-    for n, line in enumerate(path.read_text().splitlines(), 1):
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        try:
-            sub = build_parser().parse_args(shlex.split(line))
-        except SystemExit:
-            raise BlockScraperError(f"{path}:{n}: bad command: {line}", EXIT_USAGE)
-        if sub.command in ("run", "record", "start", "stop", "restart", "reload"):
-            raise BlockScraperError(f"{path}:{n}: `{sub.command}` can't be recorded", EXIT_USAGE)
-        sub.port, sub.project_dir, sub.cmd_timeout = o.port, o.project_dir, o.cmd_timeout
+    for n, line in script_lines(path):
+        sub = parse_step(o, line, f"{path}:{n}", (*DRIVERS, "reload"), "can't be recorded")
         try:
             if sub.command == "drag":
                 for cmd, args in drag_steps(sub):
@@ -444,22 +446,359 @@ def cmd_record(o):
         count += 1
 
     result = {"frames": count, "framesDir": str(frames)}
-    ffmpeg = shutil.which("ffmpeg")
-    if ffmpeg is None:
+    if not shutil.which("ffmpeg"):
         result["note"] = "ffmpeg not found: frames kept, no animation encoded"
         return result
-    src = ["-framerate", str(o.fps), "-i", str(frames / "%04d.png")]
-    if out.suffix.lower() == ".gif":
-        # Two-pass palette for clean UI colours; cap the width so GIFs stay small.
-        vf = "scale='min(960,iw)':-1:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=none"
-        cmd = [ffmpeg, "-y", "-loglevel", "error", *src, "-vf", vf, str(out)]
-    else:
-        cmd = [ffmpeg, "-y", "-loglevel", "error", *src, "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-pix_fmt", "yuv420p", str(out)]
-    r = subprocess.run(cmd, capture_output=True, text=True)
-    if r.returncode != 0:
-        raise BlockScraperError(f"ffmpeg failed: {r.stderr.strip()[-2000:]}")
+    encode(frames / "%04d.png", o.fps, out)
     result["path"] = str(out)
     result["bytes"] = out.stat().st_size
+    return result
+
+
+# --- ffmpeg ------------------------------------------------------------------------------------------------------
+
+def run_ffmpeg(args):
+    r = subprocess.run(["ffmpeg", "-y", "-loglevel", "error", *map(str, args)], capture_output=True, text=True,
+                       stdin=subprocess.DEVNULL)
+    if r.returncode != 0:
+        raise BlockScraperError(f"ffmpeg failed: {r.stderr.strip()[-2000:]}")
+
+
+def encode(pattern, fps, out):
+    """Encodes numbered PNGs; the format follows the extension of `out`."""
+    out.parent.mkdir(parents=True, exist_ok=True)
+    src = ["-framerate", fps, "-i", pattern]
+    if out.suffix.lower() == ".gif":
+        # GIF timing is in 1/100 s and players slow down very short delays, so cap the rate. Two-pass palette for clean
+        # UI colours; cap the width so GIFs stay small.
+        run_ffmpeg([*src, "-vf", f"fps={min(fps, 20)},scale='min(960,iw)':-1:flags=lanczos,split[a][b];"
+                                 "[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=none", out])
+        return
+    codec = {".mp4": ["-movflags", "+faststart"],
+             ".webm": ["-c:v", "libvpx-vp9", "-crf", "32", "-b:v", "0", "-row-mt", "1"]}.get(out.suffix.lower(), [])
+    run_ffmpeg([*src, "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-pix_fmt", "yuv420p", *codec, out])
+
+
+def contact_sheet(images, out, columns=3, width=480):
+    """One PNG with all the images in reading order: a video an image-only model can look at."""
+    first_w, first_h = png_size(images[0])
+    w, h = width // 2 * 2, max(2, round(width * first_h / first_w / 2) * 2)
+    columns = min(columns, len(images))
+    inputs, filters = [], []
+    for i, image in enumerate(images):
+        inputs += ["-i", image]
+        filters.append(f"[{i}]scale={w}:{h}:force_original_aspect_ratio=decrease:flags=area,"
+                       f"pad={w + 8}:{h + 8}:(ow-iw)/2:(oh-ih)/2:color=0x202020,format=rgb24[t{i}]")
+    if len(images) > 1:
+        layout = "|".join(f"{i % columns * (w + 8)}_{i // columns * (h + 8)}" for i in range(len(images)))
+        filters.append("".join(f"[t{i}]" for i in range(len(images))) + f"xstack=inputs={len(images)}:layout={layout}:fill=0x202020[out]")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    run_ffmpeg([*inputs, "-filter_complex", ";".join(filters), "-map", "[out]" if len(images) > 1 else "[t0]", "-frames:v", "1", out])
+
+
+def png_size(path):
+    header = Path(path).read_bytes()[:24]
+    if header[:8] != b"\x89PNG\r\n\x1a\n":
+        raise BlockScraperError(f"{path} is not a PNG")
+    return struct.unpack(">II", header[16:24])
+
+
+def cmd_sheet(o):
+    if not shutil.which("ffmpeg"):
+        raise BlockScraperError("contact sheets need ffmpeg")
+    if len(o.images) > MAX_SHEET:
+        raise BlockScraperError(f"at most {MAX_SHEET} images fit on a sheet", EXIT_USAGE)
+    for image in o.images:
+        if not Path(image).is_file():
+            raise BlockScraperError(f"no such file: {image}")
+    out = Path(o.out).resolve()
+    contact_sheet([Path(i) for i in o.images], out, o.columns)
+    return {"path": str(out), "images": o.images}
+
+
+# --- storyboards: video and multi --------------------------------------------------------------------------------
+
+MAX_SHEET = 36
+DRIVERS = ("run", "record", "video", "multi", "start", "stop", "restart")
+
+
+def load_spec(path):
+    """Reads a YAML or JSON file ('-' for standard input). JSON needs nothing extra; YAML needs PyYAML."""
+    try:
+        text = sys.stdin.read() if path == "-" else Path(path).read_text()
+    except OSError as e:
+        raise BlockScraperError(f"can't read {path}: {e.strerror}", EXIT_USAGE)
+    try:
+        return json.loads(text)
+    except ValueError as json_error:
+        if path.lower().endswith(".json"):
+            raise BlockScraperError(f"{path}: {json_error}", EXIT_USAGE)
+    try:
+        import yaml
+    except ImportError:
+        raise BlockScraperError(f"{path} is not JSON, and reading YAML needs PyYAML (`pip install pyyaml`). "
+                                "The same file written as JSON works without it.", EXIT_USAGE)
+    try:
+        return yaml.safe_load(text)
+    except yaml.YAMLError as e:
+        raise BlockScraperError(f"{path}: {e}", EXIT_USAGE)
+
+
+def check_keys(mapping, allowed, where):
+    if not isinstance(mapping, dict):
+        raise BlockScraperError(f"{where}: expected a mapping with {', '.join(allowed)}", EXIT_USAGE)
+    unknown = sorted(set(map(str, mapping)) - set(allowed))
+    if unknown:
+        raise BlockScraperError(f"{where}: unknown key {', '.join(unknown)} (allowed: {', '.join(allowed)})", EXIT_USAGE)
+
+
+def as_list(value):
+    return value if isinstance(value, list) else [] if value is None else [value]
+
+
+def compile_steps(o, steps, where, forbidden=DRIVERS):
+    """Checks steps before anything runs. Each is a command line, {sh: ...}, or {command: value} (`- pause: 1`)."""
+    compiled = []
+    for n, step in enumerate(as_list(steps), 1):
+        at = f"{where} step {n}"
+        if isinstance(step, dict) and len(step) == 1:
+            (name, value), = step.items()
+            if name == "sh":
+                compiled.append(("sh", value, at))
+                continue
+            if isinstance(value, (dict, list)):
+                raise BlockScraperError(f"{at}: write it as a command line, e.g. 'click --text Done'", EXIT_USAGE)
+            step = f"{name} {value}" if value is not None else str(name)
+        if not isinstance(step, str):
+            raise BlockScraperError(f"{at}: expected a command line, got {step!r}", EXIT_USAGE)
+        sub = parse_step(o, step, at, forbidden)
+        if sub.command not in LOCAL:
+            remote(sub)  # catches missing arguments
+        compiled.append((step, sub, at))
+    return compiled
+
+
+def run_steps(o, steps):
+    for line, sub, at in steps:
+        try:
+            if line == "sh":
+                r = subprocess.run(sub, shell=isinstance(sub, str), capture_output=True, text=True)
+                if r.returncode != 0:
+                    raise BlockScraperError(f"exited with {r.returncode}: {(r.stdout + r.stderr).strip()[-2000:]}")
+                line = f"sh: {sub}"
+            else:
+                execute(sub)
+        except BlockScraperError as e:
+            raise BlockScraperError(f"{at}: {line}: {e}", e.code)
+        progress(o, f"  {line}")
+
+
+class Display:
+    """Changes window size, GUI scale and language, and puts back what was there."""
+
+    def __init__(self, o):
+        self.o = o
+        st = send(o.port, "status", timeout=o.cmd_timeout)
+        self.original = self.now = {"size": (st["width"], st["height"]), "scale": st.get("guiScaleSetting", 0),
+                                    "lang": st.get("lang", "en_us")}
+
+    def apply(self, **want):
+        want = {**self.original, **{k: v for k, v in want.items() if v is not None}}
+        call = lambda cmd, args: send(self.o.port, cmd, args, timeout=self.o.cmd_timeout)  # noqa: E731
+        if want["size"] != self.now["size"]:
+            call("size", {"width": want["size"][0], "height": want["size"][1]})
+            self.now = {**self.now, "size": want["size"]}
+        # Which scales are allowed depends on the size, so set it again whenever either changed.
+        if want["scale"] != self.now["scale"] or (want["scale"] and want["size"] != self.now.get("scaledAt")):
+            call("scale", {"scale": want["scale"]})
+            self.now = {**self.now, "scale": want["scale"], "scaledAt": want["size"]}
+        if want["lang"] != self.now["lang"]:
+            call("lang", {"code": want["lang"]})
+            self.now = {**self.now, "lang": want["lang"]}
+
+    def restore(self):
+        self.apply()
+
+
+def spec_size(value, where):
+    try:
+        return None if value is None else size_arg(str(value))
+    except argparse.ArgumentTypeError as e:
+        raise BlockScraperError(f"{where}: size: {e}", EXIT_USAGE)
+
+
+def spec_int(value, where, key):
+    if value is None or (isinstance(value, int) and not isinstance(value, bool)):
+        return value
+    raise BlockScraperError(f"{where}: {key}: expected a whole number, got {value!r}", EXIT_USAGE)
+
+
+VIDEO_KEYS = ("output", "size", "scale", "lang", "fps", "cursor", "setup", "scenes", "teardown")
+
+
+def cmd_video(o):
+    """Records a storyboard. The mod takes a frame per game tick, so playback speed is the game's own speed."""
+    name = "<stdin>" if o.storyboard == "-" else o.storyboard
+    if o.storyboard.endswith(".txt"):
+        spec = {"scenes": [{"do": [line for _, line in script_lines(o.storyboard)]}]}
+    else:
+        spec = load_spec(o.storyboard)
+    check_keys(spec, VIDEO_KEYS, name)
+    if not (o.output or spec.get("output")):
+        raise BlockScraperError(f"{name}: no `output:`; add one or pass -o demo.mp4", EXIT_USAGE)
+    out = Path(o.output or spec["output"]).resolve()
+    if out.suffix.lower() not in (".mp4", ".webm", ".gif"):
+        raise BlockScraperError(f"{out.name}: output must be .mp4, .webm or .gif", EXIT_USAGE)
+    fps = o.fps or spec_int(spec.get("fps"), name, "fps") or 20
+    if fps < 1 or fps > 120 or (fps % 20 and 20 % fps):
+        raise BlockScraperError(f"fps {fps}: use 5, 10, 20, 40 or 60 (the game runs at 20 ticks a second)", EXIT_USAGE)
+    size, scale = spec_size(spec.get("size"), name), spec_int(spec.get("scale"), name, "scale")
+    setup = compile_steps(o, spec.get("setup"), f"{name}: setup")
+    teardown = compile_steps(o, spec.get("teardown"), f"{name}: teardown")
+    scenes = []
+    for n, scene in enumerate(as_list(spec.get("scenes")), 1):
+        check_keys(scene, ("name", "do"), f"{name}: scene {n}")
+        label = str(scene.get("name") or f"scene {n}")
+        scenes.append((label, compile_steps(o, scene.get("do"), f"{name}: {label}")))
+    if not any(steps for _, steps in scenes):
+        raise BlockScraperError(f"{name}: no `scenes:` with `do:` steps to record", EXIT_USAGE)
+
+    frames = out.parent / (out.name + ".frames")
+    display = Display(o)
+    timeline, failure, count = [], None, 0
+    try:
+        display.apply(size=size, scale=scale, lang=spec.get("lang"))
+        if setup:
+            progress(o, "setup")
+            run_steps(o, setup)
+        if frames.exists():
+            shutil.rmtree(frames)
+        send(o.port, "record-abort", timeout=o.cmd_timeout)  # left over if an earlier run was killed
+        send(o.port, "record-start", {"dir": str(frames), "fps": fps, "cursor": spec.get("cursor", True) is not False},
+             timeout=o.cmd_timeout)
+        try:
+            for label, steps in scenes:
+                progress(o, f"scene: {label}")
+                at = send(o.port, "record-status", timeout=o.cmd_timeout)["frames"]
+                timeline.append({"name": label, "frame": at, "second": round(at / fps, 2)})
+                run_steps(o, steps)
+        except BlockScraperError as e:
+            failure = e
+        finally:
+            count = send(o.port, "record-stop", timeout=o.cmd_timeout)["frames"]
+            send(o.port, "release", {"key": "all"}, timeout=o.cmd_timeout)
+        if teardown and not failure:
+            run_steps(o, teardown)
+    finally:
+        display.restore()
+    return finish_video(o, out, frames, count, fps, timeline, failure)
+
+
+def finish_video(o, out, frames, count, fps, timeline, failure):
+    result = {"frames": count, "seconds": round(count / fps, 2), "fps": fps, "scenes": timeline, "framesDir": str(frames)}
+    if shutil.which("ffmpeg"):
+        progress(o, "encoding")
+        encode(frames / "%06d.png", fps, out)
+        result.update(path=str(out), bytes=out.stat().st_size)
+        if o.sheet_frames > 0:
+            n = min(o.sheet_frames, count, MAX_SHEET)
+            picks = [round(i * (count - 1) / max(1, n - 1)) for i in range(n)]
+            sheet = out.with_name(out.stem + ".sheet.png")
+            contact_sheet([frames / f"{i:06d}.png" for i in picks], sheet)
+            result.update(sheet=str(sheet), sheetFrames=picks)
+        if o.no_frames:
+            shutil.rmtree(frames)
+            del result["framesDir"]
+    if failure:
+        saved = f"what was recorded up to then: {result.get('path', frames)}"
+        raise BlockScraperError(f"{failure}\n({saved})", failure.code)
+    if "path" not in result:
+        raise BlockScraperError(f"ffmpeg not found, so no video was made; the {count} frames are in {frames}")
+    return result
+
+
+SHOT_KEYS = ("output", "open", "args", "size", "scale", "lang", "do", "text", "region", "padding")
+
+
+def cmd_multi(o):
+    """Takes the shots listed in a file. `size`, `scale` and `lang` may be lists: the shot is taken for each combination."""
+    name = "<stdin>" if o.file == "-" else o.file
+    spec = load_spec(o.file)
+    if isinstance(spec, list):
+        spec = {"shots": spec}
+    check_keys(spec, ("setup", "shots", "teardown"), name)
+    setup = compile_steps(o, spec.get("setup"), f"{name}: setup")
+    teardown = compile_steps(o, spec.get("teardown"), f"{name}: teardown")
+    plan, outputs = [], set()
+    for n, item in enumerate(as_list(spec.get("shots")), 1):
+        where = f"{name}: shot {n}"
+        check_keys(item, SHOT_KEYS, where)
+        steps = compile_steps(o, item.get("do"), where)
+        variants = list(itertools.product(*(as_list(item.get(k)) or [None] for k in ("size", "scale", "lang"))))
+        for size, scale, lang in variants:
+            values = {"size": size, "scale": scale, "lang": lang}
+            out = item.get("output")
+            if out is not None:
+                for k, v in values.items():
+                    out = str(out).replace("{" + k + "}", str(v))
+                if out in outputs:
+                    raise BlockScraperError(f"{where}: {out} would be written twice; put {{size}}, {{scale}} or {{lang}} in `output`",
+                                            EXIT_USAGE)
+                outputs.add(out)
+            args = {"path": str(Path(out).resolve()) if out else None, "wait": 2, "padding": spec_int(item.get("padding"), where, "padding") or 0}
+            if item.get("text") is not None:
+                args["text"] = str(item["text"])
+            if item.get("region") is not None:
+                try:
+                    args["region"] = region_arg(item["region"] if isinstance(item["region"], str) else ",".join(map(str, as_list(item["region"]))))
+                except argparse.ArgumentTypeError as e:
+                    raise BlockScraperError(f"{where}: region: {e}", EXIT_USAGE)
+            plan.append((where, item, steps, out, args,
+                         {"size": spec_size(size, where), "scale": spec_int(scale, where, "scale"), "lang": lang}, len(variants) > 1))
+    if not plan:
+        raise BlockScraperError(f"{name}: no shots", EXIT_USAGE)
+    missing = set(o.only) - outputs
+    if missing:
+        raise BlockScraperError(f"{name}: no shot writes {', '.join(sorted(missing))}", EXIT_USAGE)
+
+    shots, skipped = [], []
+    display = Display(o)
+    try:
+        run_steps(o, setup)
+        for where, item, steps, out, args, look, matrix in plan:
+            if o.only and out not in o.only:
+                continue
+            if o.no_clobber and out and Path(out).exists():
+                skipped.append({"output": out, "why": "exists"})
+                continue
+            try:
+                display.apply(**look)
+            except BlockScraperError as e:
+                if matrix and "not available" in str(e):  # e.g. scale 4 in a small window
+                    skipped.append({"output": out, "why": str(e)})
+                    continue
+                raise BlockScraperError(f"{where}: {e}", e.code)
+            try:
+                if item.get("open"):
+                    send(o.port, "open", {"id": item["open"], "args": {k: str(v) for k, v in (item.get("args") or {}).items()}},
+                         timeout=o.cmd_timeout)
+                run_steps(o, steps)
+                if out:
+                    shot = send(o.port, "shot", args, timeout=o.cmd_timeout)
+                    shots.append(shot)
+                    progress(o, f"{shot['path']} {shot['width']}x{shot['height']}")
+            except BlockScraperError as e:
+                raise BlockScraperError(str(e) if str(e).startswith(where) else f"{where}: {e}", e.code)
+        run_steps(o, teardown)
+    finally:
+        display.restore()
+    result = {"shots": [{k: s[k] for k in ("path", "width", "height")} for s in shots], "skipped": skipped}
+    if o.sheet and shots:
+        if not shutil.which("ffmpeg"):
+            raise BlockScraperError("contact sheets need ffmpeg")
+        sheet = Path(o.sheet).resolve()
+        contact_sheet([s["path"] for s in shots[:MAX_SHEET]], sheet)
+        result["sheet"] = str(sheet)
     return result
 
 
@@ -481,6 +820,16 @@ def size_arg(text):
         return int(w), int(h)
     except ValueError:
         raise argparse.ArgumentTypeError(f"expected WIDTHxHEIGHT, got '{text}'")
+
+
+def region_arg(text):
+    try:
+        region = [float(v) for v in text.split(",")]
+        if len(region) == 4 and region[2] > 0 and region[3] > 0:
+            return region
+    except ValueError:
+        pass
+    raise argparse.ArgumentTypeError(f"expected X,Y,W,H in GUI coordinates, got '{text}'")
 
 
 def kv_arg(text):
@@ -548,17 +897,32 @@ def build_parser():
     s.add_argument("--cheats", action="store_true", help="allow commands")
     s = add("command", "Run a command on the integrated server with full permissions (in a world), e.g. 'time set noon'")
     s.add_argument("text")
+    s.add_argument("--check", action="store_true", help="exit 1 if the command reports failure, e.g. an `execute if` that doesn't match")
+    s = add("datapack", "Copy a datapack into the world (again), reload, and print what failed to load; exits 1 on errors")
+    s.add_argument("path", help="folder with pack.mcmeta, or a .zip")
+    add("player", "Position, rotation, health, inventory, effects, and the block or entity looked at")
+    s = add("messages", "Chat, action bar and title texts the player has received")
+    s.add_argument("--clear", action="store_true", help="forget them afterwards")
+    s = add("problems", "Warnings and errors Minecraft has logged")
+    s.add_argument("--clear", action="store_true", help="forget them afterwards")
+    s.add_argument("--errors", action="store_true", help="errors only")
+    s.add_argument("--fail", action="store_true", help="exit 1 if there are any")
     add("leave", "Leave the world, back to the title screen")
     s = add("hud", "Show or hide the HUD (F1)")
     s.add_argument("state", choices=["on", "off"])
     s = add("hover", "Move the cursor to GUI coordinates")
     s.add_argument("x", type=float)
     s.add_argument("y", type=float)
+    s.add_argument("--ticks", type=int, default=0, help="glide there over this many ticks (for videos)")
     s = add("click", "Click at GUI coordinates, or on the widget showing --text")
     s.add_argument("x", type=float, nargs="?")
     s.add_argument("y", type=float, nargs="?")
     s.add_argument("--text", help="click the centre of the visible widget with exactly this text")
+    s.add_argument("--slot", type=int, help="click this slot of the open container (`widgets` lists them)")
     s.add_argument("--button", type=int, default=0, help="0 left, 1 right, 2 middle")
+    s.add_argument("--ticks", type=int, default=0, help="glide there over this many ticks first (for videos)")
+    s = add("scroll", "Turn the mouse wheel at the cursor: positive is up")
+    s.add_argument("amount", type=float)
     s = add("mouse", "Press or release a mouse button where the cursor is (hover while down to drag)")
     s.add_argument("action", choices=["down", "up"])
     s.add_argument("--button", type=int, default=0, help="0 left, 1 right, 2 middle")
@@ -573,16 +937,57 @@ def build_parser():
     s.add_argument("--tick-step", type=int, default=4, help="`wait N` records a frame every this many ticks (default 4)")
     s.add_argument("--hold", type=int, default=6, help="repeat the last frame this many times (default 6)")
     s.add_argument("--size", type=size_arg, metavar="WxH", help="render frames at this size")
+    s = add("video", "Record a storyboard (YAML/JSON, or a .txt script) as a video that plays at game speed")
+    s.add_argument("storyboard", help="file with output/size/scale/lang/fps/cursor/setup/scenes/teardown; '-' reads standard input")
+    s.add_argument("-o", "--output", help=".mp4, .webm or .gif; overrides `output:`")
+    s.add_argument("--fps", type=int, help="5, 10, 20 (default), 40 or 60; above 20 the game interpolates between ticks")
+    s.add_argument("--sheet-frames", type=int, default=9, metavar="N",
+                   help="also write <output>.sheet.png with N evenly spaced frames (default 9, 0 for none)")
+    s.add_argument("--no-frames", action="store_true", help="delete <output>.frames/ once the video is encoded")
+    s = add("multi", "Take every shot listed in a YAML/JSON file, including size x scale x language matrices")
+    s.add_argument("file", help="list of shots with output/open/args/size/scale/lang/do/text/region/padding; '-' reads standard input")
+    s.add_argument("-o", "--only", action="append", default=[], metavar="OUTPUT", help="take only this output (repeatable)")
+    s.add_argument("-n", "--no-clobber", action="store_true", help="skip outputs that already exist")
+    s.add_argument("--sheet", metavar="PNG", help="also put all the shots on one contact sheet")
+    s = add("sheet", "Local: put several PNGs on one contact sheet")
+    s.add_argument("out")
+    s.add_argument("images", nargs="+")
+    s.add_argument("--columns", type=int, default=3)
     s = add("key", "Press a key: escape, enter, tab, a, f3, ctrl+a, shift+tab ...")
     s.add_argument("key")
+    s.add_argument("--ticks", type=int, default=0, help="keep it down this long (single key, no modifiers)")
+    s = add("hold", "Keep a key or mouse button down until `release`: w, space, shift, mouse.left ...")
+    s.add_argument("key")
+    s = add("release", "Let go of a held key, or `all`")
+    s.add_argument("key")
+    s = add("look", "Turn the player to YAW PITCH, or towards --at X Y Z")
+    s.add_argument("yaw", type=float, nargs="?", help="0 south, 90 west, 180 north, -90 east")
+    s.add_argument("pitch", type=float, nargs="?", help="-90 up to 90 down")
+    s.add_argument("--at", type=float, nargs=3, metavar=("X", "Y", "Z"), help="look at this position in the world")
+    s.add_argument("--ticks", type=int, default=0, help="turn smoothly over this many ticks")
     s = add("type", "Type text into the focused widget")
     s.add_argument("text")
+    s.add_argument("--delay", type=int, default=0, metavar="TICKS", help="ticks between characters (for videos)")
     s = add("wait", "Advance the game N ticks")
     s.add_argument("ticks", type=int)
+    s = add("pause", "Advance the game N seconds of game time (20 ticks each)")
+    s.add_argument("seconds", type=float)
+    s = add("wait-for", "Advance the game until something is true, or fail after --timeout ticks")
+    g = s.add_mutually_exclusive_group(required=True)
+    g.add_argument("--text", help="a visible widget contains this text")
+    g.add_argument("--no-text", help="no visible widget contains this text")
+    g.add_argument("--screen", help="the open screen's class name contains this; `none` for no screen")
+    g.add_argument("--message", help="a chat, action bar or title text contains this (since the last `messages --clear`)")
+    g.add_argument("--command", dest="server_command", help="this command succeeds, e.g. 'execute if score @p kills matches 1..'")
+    s.add_argument("--timeout", type=int, default=200, metavar="TICKS", help="default 200 (10 s of game time)")
     s = add("shot", "Render and save a PNG; prints its absolute path and size")
     s.add_argument("out")
     s.add_argument("--wait-frames", type=int, default=2, help="ticks to run first (default 2)")
     s.add_argument("--size", type=size_arg, metavar="WxH", help="render at this size for this shot only")
+    g = s.add_mutually_exclusive_group()
+    g.add_argument("--text", help="crop to the visible widget with exactly this text")
+    g.add_argument("--region", type=region_arg, metavar="X,Y,W,H", help="crop to this area, in GUI coordinates")
+    s.add_argument("--padding", type=int, default=0, help="keep this many GUI pixels around the crop")
     add("widgets", "List the current screen's widgets: class, x/y/w/h, text, state")
     s = add("reload", "Rebuild, hot-swap changed classes, reopen the screen")
     s.add_argument("--resources", action="store_true", help="also reload resources (textures, lang, sprites)")
@@ -608,8 +1013,28 @@ def build_parser():
 def remote(o):
     """Maps a parsed command to (cmd, args) for the client."""
     c = o.command
-    if c in ("status", "screens", "close", "reopen", "widgets", "leave"):
+    if c in ("status", "screens", "close", "reopen", "widgets", "leave", "player"):
         return c, {}
+    if c in ("messages", "problems"):
+        return c, {"clear": o.clear}
+    if c == "datapack":
+        return c, {"path": str(Path(o.path).resolve())}
+    if c in ("hold", "release"):
+        return c, {"key": o.key}
+    if c == "look":
+        if o.at:
+            return c, {"at": " ".join(map(str, o.at)), "ticks": o.ticks}
+        if o.yaw is None or o.pitch is None:
+            raise BlockScraperError("look needs YAW PITCH or --at X Y Z", EXIT_USAGE)
+        return c, {"yaw": o.yaw, "pitch": o.pitch, "ticks": o.ticks}
+    if c == "scroll":
+        return c, {"amount": o.amount}
+    if c == "pause":
+        return "wait", {"ticks": round(o.seconds * 20)}
+    if c == "wait-for":
+        kind, value = next((k, v) for k, v in (("text", o.text), ("no-text", o.no_text), ("screen", o.screen), ("message", o.message),
+                                               ("command", o.server_command)) if v is not None)
+        return c, {"kind": kind, "value": value, "timeout": o.timeout}
     if c == "open":
         return "open", {"id": o.id, "args": dict(o.arg)}
     if c == "size":
@@ -627,27 +1052,35 @@ def remote(o):
     if c == "hud":
         return "hud", {"on": o.state == "on"}
     if c == "hover":
-        return "hover", {"x": o.x, "y": o.y}
+        return "hover", {"x": o.x, "y": o.y, "ticks": o.ticks}
     if c == "click":
         if o.text is not None:
-            return "click", {"text": o.text, "button": o.button}
+            return "click", {"text": o.text, "button": o.button, "ticks": o.ticks}
+        if o.slot is not None:
+            return "click", {"slot": o.slot, "button": o.button, "ticks": o.ticks}
         if o.x is None or o.y is None:
-            raise BlockScraperError("click needs X Y or --text", EXIT_USAGE)
-        return "click", {"x": o.x, "y": o.y, "button": o.button}
+            raise BlockScraperError("click needs X Y, --text or --slot", EXIT_USAGE)
+        return "click", {"x": o.x, "y": o.y, "button": o.button, "ticks": o.ticks}
     if c == "mouse":
         return "mouse", {"action": o.action, "button": o.button}
     if c == "key":
-        return "key", {"key": o.key}
+        return "key", {"key": o.key, "ticks": o.ticks}
     if c == "type":
-        return "type", {"text": o.text}
+        return "type", {"text": o.text, "delay": o.delay}
     if c == "wait":
         return "wait", {"ticks": o.ticks}
     if c == "shot":
         args = {"path": str(Path(o.out).resolve()), "wait": o.wait_frames}
         if o.size:
             args.update(width=o.size[0], height=o.size[1])
+        if o.text is not None or o.region:
+            args.update({"text": o.text} if o.text is not None else {"region": o.region}, padding=o.padding)
         return "shot", args
     raise BlockScraperError(f"unknown command {c}", EXIT_USAGE)
+
+
+# Commands execute() handles itself instead of mapping them with remote().
+LOCAL = ("start", "stop", "restart", "reload", "run", "log", "drag", "record", "video", "multi", "sheet", "stats", "diff")
 
 
 def execute(o):
@@ -671,6 +1104,12 @@ def execute(o):
         return cmd_drag(o)
     if c == "record":
         return cmd_record(o)
+    if c == "video":
+        return cmd_video(o)
+    if c == "multi":
+        return cmd_multi(o)
+    if c == "sheet":
+        return cmd_sheet(o)
     if c == "stats":
         s = png_stats(o.png)
         if o.min_stddev is not None and s["stddev"] < o.min_stddev:
@@ -682,7 +1121,20 @@ def execute(o):
             raise BlockScraperError(f"images differ: {d}")
         return d
     cmd, args = remote(o)
-    return send(o.port, cmd, args, timeout=o.cmd_timeout)
+    result = send(o.port, cmd, args, timeout=o.cmd_timeout)
+    if c == "command" and o.check and result["success"] is False:
+        raise BlockScraperError(" / ".join(result["output"]) or f"'{o.text}' failed")
+    if c == "datapack" and any(p["level"] == "ERROR" for p in result["problems"]):
+        raise BlockScraperError(f"{result['pack']} is active, but parts of it failed to load:\n{render_problems(result['problems'])}")
+    if c == "problems":
+        result = [p for p in result if p["level"] == "ERROR" or not o.errors]
+        if o.fail and result:
+            raise BlockScraperError(f"{len(result)} logged:\n{render_problems(result)}")
+    return result
+
+
+def render_problems(problems):
+    return "\n".join(f"{p['level']} [{p['logger'].rsplit('.', 1)[-1]}] {p['message']}" for p in problems)
 
 
 def render(o, result):
@@ -702,7 +1154,38 @@ def render(o, result):
             value = f" value={w['value']!r}" if "value" in w else ""
             lines.append(f"  {w['class'].rsplit('.', 1)[-1]:<16} x={w['x']:<4} y={w['y']:<4} w={w['w']:<4} h={w['h']:<3} "
                          f"{w['text']!r}{value}{' [' + ','.join(flags) + ']' if flags else ''}")
+        for i in result.get("slots", []):
+            if "item" in i:
+                lines.append(f"  slot {i['slot']:<3} x={i['x']:<4} y={i['y']:<4} {i['count']} x {i['item']} {i['name']!r}")
+        if result.get("slots"):
+            ids = [i["slot"] for i in result["slots"]]
+            lines.append(f"  {len(ids)} container slots ({min(ids)}-{max(ids)}), empty ones not listed")
         return "\n".join(lines)
+    if c == "problems":
+        return render_problems(result) or "none"
+    if c == "messages":
+        return "\n".join(f"{m['kind']}: {m['text']}" for m in result) or "none"
+    if c == "command":
+        state = {True: f"ok, result {result['result']}", False: "failed", None: "ran, no result reported"}[result["success"]]
+        return "\n".join([*result["output"], f"({state})"])
+    if c == "datapack":
+        return f"{result['pack']} loaded (format {result['format']})" + "".join("\n" + render_problems([p]) for p in result["problems"])
+    if c == "player":
+        lines = [f"{k}: {v}" for k, v in result.items() if not isinstance(v, list)]
+        lines += [f"slot {i['slot']}: {i['count']} x {i['item']}" for i in result["inventory"]]
+        return "\n".join(lines + [f"effect: {e['id']} {e['amplifier'] + 1} ({e['ticks']} ticks)" for e in result["effects"]])
+    if c == "video":
+        lines = [f"{result['path']} ({result['seconds']} s, {result['frames']} frames at {result['fps']} fps)"]
+        if "sheet" in result:
+            lines.append(f"{result['sheet']} (frames {', '.join(map(str, result['sheetFrames']))})")
+        lines += [f"  {s['second']:>6} s  {s['name']}" for s in result["scenes"]]
+        return "\n".join(lines)
+    if c == "multi":
+        lines = [f"{s['path']} {s['width']}x{s['height']}" for s in result["shots"]]
+        lines += [f"skipped {s['output']}: {s['why']}" for s in result["skipped"]]
+        return "\n".join(lines + ([f"sheet: {result['sheet']}"] if "sheet" in result else []))
+    if c == "sheet":
+        return result["path"]
     if c == "screens":
         return "\n".join(result)
     if c == "reload":

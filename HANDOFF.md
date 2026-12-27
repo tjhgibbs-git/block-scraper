@@ -54,10 +54,29 @@ Added: `mouse down|up`, `drag`, `record` (GIF/MP4 via ffmpeg), `world --creative
 - `KeyEvent` gained a fourth component: `new KeyEvent(key, keycode, modifiers, repeat)`.
 - `AbstractWidget.visible` is now `protected`; read it with `isVisible()`.
 
+## Video, storyboards and datapacks (2026-12-27)
+
+Modelled on shot-scraper: `video` (storyboards), `multi`, selector crops with padding (`shot --text/--region`), `wait-for`
+and `sh:` steps. Its console log, JavaScript return values and accessibility dump map to `problems`, `command` output with
+`--check`, and `player` / `messages` / container slots in `widgets`. Not carried over: HAR, PDF, auth, `server:` (no Minecraft equivalent).
+
+- `takeScreenshot` in the gametest API **ticks the game until the GPU readback arrives**, so calling it per frame skips
+  game time. `Recorder` renders the same way but doesn't wait; readbacks finish during later ticks. e2e M5 checks that
+  frames equal game ticks.
+- All ticks a command causes must go through `Commands.tick`, or they are missing from videos. Only loading waits use
+  `context.waitTick()` directly.
+- That is also why clicks and keys use `holdKey`, `tick(1)`, `releaseKey`: Fabric's `pressKey`/`pressMouse` tick internally, unseen.
+- `/title ... actionbar` fires no Fabric message event; `hearActionBar` reads the HUD's private fields each tick.
+- A function without `return` never calls the command's result callback, hence `success: null`.
+- 26.4 command parsing goes through `Commands.parseBox()`; `Result.unpack()` throws the syntax error.
+- In a Claude cloud container, GLX under Xvfb failed with "Couldn't find matching GLX visual" and the client hung on the
+  error. `start` now sets `SDL_VIDEO_FORCE_EGL=1` when headless.
+
 ## Not verified yet
 
 - Running with the enable flag unset: inert by construction (Fabric only calls gametest entrypoints with
   `-Dfabric.client.gametest`; block-scraper also checks `-Dblockscraper.enabled`), but there's no test for it.
+- `video` and `multi` on macOS and Windows, and at 1080p in a heavy world.
 - macOS and Windows, `--idle-tick`, and the `options` / `pause` screens. (`open class:<fqcn>`, `chat`,
   a visible WSLg window and JBR now work.)
 - `record` with no ffmpeg installed (it keeps the frames; covered by a CLI test only).
@@ -69,6 +88,8 @@ Added: `mouse down|up`, `drag`, `record` (GIF/MP4 via ffmpeg), `world --creative
 - Publish `block-scraper-mod`/`block-scraper-agent` (or a Gradle plugin) so other mod repos can depend on it instead of
   copying `gradle/block-scraper.gradle`.
 - e2e coverage for `key`/`type`, `class:`, and the flag-unset check.
+- Baselines: keep approved shots and fail when `multi` output drifts from them.
+- Captions or pressed keys drawn into videos; sound.
 - CI cleanup: remove the javap probe steps once nobody needs them; bump actions off Node 20.
 
 ## Design decisions (and why)
