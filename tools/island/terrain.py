@@ -227,8 +227,12 @@ def finish(h, sea, u, d, hw, seed=52, drown=14):
     # the plateau lake
     lake = plateau(u, d, 1, seed) - 31 + 5 * fbm(shape, 24, seed + 350, 2)
     level = np.floor(np.percentile(g[lake > 0], 20)) if (lake > 0).any() else 0
-    ring = ndi.distance_transform_edt(lake <= 0)                                 # a sealed basin, even where a cliff has cut in
-    g = np.where(lake > 0, level - np.clip(lake * .4, 0, 5) - .6, np.where(ring < 60, np.maximum(g, level + 1.2 - 2.4 * np.clip(ring - 7, 0, None)), g))
+    # a sealed basin, even where a cliff has cut in; the wall below it is fluted (noise looked up at the nearest shore
+    # point is constant down each fall line, which makes ribs and gullies)
+    ring, (iz, ix) = ndi.distance_transform_edt(lake <= 0, return_indices=True); fall = np.clip(ring - 7, 0, None)
+    rib = 1.1 * fbm(shape, 13, seed + 360, 3)[iz, ix] + .5 * fbm(shape, 30, seed + 361, 3)
+    wall = level + 1.2 - fall * np.clip(2.5 - rib, 1.5, 4.5) + 3 * fbm(shape, 18, seed + 362, 3) * smooth(0, 14, fall)
+    g = np.where(lake > 0, level - np.clip(lake * .4, 0, 5) - .6, np.where(ring < 75, np.maximum(g, wall), g))
     # sea stacks: off exposed headlands
     rng = np.random.default_rng(seed + 5); stacks = np.zeros(shape, bool); zz, xx = np.mgrid[0:shape[0], 0:shape[1]]
     ok = np.argwhere((out > 9) & (out < 34) & (shelter < .30) & (shelter > .08)); rng.shuffle(ok); chosen = []
