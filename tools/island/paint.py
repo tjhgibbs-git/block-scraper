@@ -15,31 +15,20 @@ def S(name):
     return NAMES.index(name)
 
 
-SNOW = dict(line=144, scale=4., melt=.3, ridge=.8)   # snow line (y), how broad the tongues are, how soon they melt below the line
+# line: snow line (y). cap: how far above it the snow closes up; fringe: how ragged its edge is. The gullies: how much snow starts one
+# (gather), half width, depth, the y where they give out (foot), spacing (apart).
+SNOW = dict(line=146, cap=7, fringe=12, foot=86, gather=8., melt=.3, width=.9, depth=4., apart=3)
 
 
 # ---- snow and water ------------------------------------------------------------------------------------------
 @nb.njit(cache=True)
-def snowfall(g, supply, hold, melt):
-    """Snow lands high up, slides off faces too steep to hold it, and runs downhill until it settles or melts."""
-    Hh, Ww = g.shape; load = supply.copy(); rest = np.zeros_like(g); order = np.argsort(-g.ravel())
-    for c in order:
-        i, j = c // Ww, c % Ww
-        if load[i, j] <= 0 or i < 1 or j < 1 or i > Hh - 2 or j > Ww - 2: continue
-        s = max(load[i, j] - melt[i, j], 0.0)
-        rest[i, j] = min(s, hold[i, j]); s -= rest[i, j]
-        if s <= 0: continue
-        tot = 0.0
-        for di in (-1, 0, 1):
-            for dj in (-1, 0, 1):
-                d = g[i, j] - g[i + di, j + dj]
-                if d > 0: tot += d ** 4
-        if tot > 0:
-            for di in (-1, 0, 1):
-                for dj in (-1, 0, 1):
-                    d = g[i, j] - g[i + di, j + dj]
-                    if d > 0: load[i + di, j + dj] += s * d ** 4 / tot
-    return rest
+def couloirs(g, sea, supply, melt):
+    """Snow sheds into the drainage lines and creeps down them, melting as it goes: how much passes through each cell."""
+    rec, order, _ = T.flow(g, sea, 0.0); a = supply.ravel().copy(); m = melt.ravel()
+    for k in range(len(order) - 1, -1, -1):
+        c = order[k]; a[c] = max(a[c] - m[c], 0.0)
+        if rec[c] != c: a[rec[c]] += a[c]
+    return a.reshape(g.shape)
 
 
 @nb.njit(cache=True)
@@ -111,26 +100,23 @@ def paint(f, seed=52, log=print):
     speck = np.random.default_rng(seed + 9).random(shape)
 
     # snow
-    # It flows over a smoothed copy of the land: valleys steer it, not every little gully, so caps stay whole and tongues broad.
-    gs = ndi.gaussian_filter(g, SNOW['scale']); sz, sx = np.gradient(gs); steep = np.hypot(sx, sz); valley = ndi.gaussian_filter(g, 10) - gs
-    line = SNOW['line'] + 7 * n3 - 5 * (sz > 0) - 34 * smooth(-16, 4, rim)
-    supply = 1.6 * smooth(-10, 14, gs - line) * land
-    cap = smooth(2, 26, gs - line)
-    hold = 2.4 * smooth(1.9 + 1.2 * cap, .8 + 1.2 * cap, steep) + 1.0 * smooth(.3, 4, valley) + .1 + .7 * cap
-    melt = .015 + SNOW['melt'] * smooth(4, -80, gs - line) ** 1.5 + SNOW['ridge'] * smooth(1.1, -1.7, valley) * smooth(30, -7, gs - line)
-    sn = ndi.gaussian_filter(snowfall(gs, supply, hold, melt), 1.6)
-    ribs = (steep > 1.1) & (valley + .5 * n2 < -2.5) & (gs < SNOW['line'] + 6 + 8 * n1) & (rim < 2)     # rock ribs between the tongues
-    snow = (sn > .26 + .04 * n2) & land & ~ribs
+    # Two parts: caps that break up along every rib and hollow, and narrow gullies below them that carry the snow down.
+    gs = ndi.gaussian_filter(g, 1.6); steep = np.hypot(*np.gradient(ndi.gaussian_filter(g, 3))); fold = ndi.gaussian_filter(g, 6) - gs
+    rimd = ndi.distance_transform_edt(~(lake | shelf)) + 2 * n2
+    line = SNOW['line'] + 7 * n3 - 5 * (gz > 0) - 30 * smooth(6, 1, rimd); up = gs - line
+    away = smooth(3, 9, ndi.distance_transform_edt(~(lake | shelf)))
+    load = couloirs(gs + .9 * n2 + .5 * fbm(shape, 6, seed + 410, 2), G < SEA, smooth(-6, 10, up) * land, SNOW['melt'] * smooth(2, -70, up) + .02)
+    size = np.clip((load / SNOW['gather']) ** .4, 0, 2.6) * smooth(SNOW['foot'] - 8 + 14 * n1, SNOW['foot'] + 48 + 14 * n1, gs) ** .6      # thinning out downhill
+    main = (size >= 1) & (load >= .8 * ndi.maximum_filter(load, SNOW['apart']))                                    # the strongest line wins, so rock shows between
+    main &= ndi.sum(main, (q := ndi.label(main, np.ones((3, 3))))[0], range(q[1] + 1))[q[0]] > 7
+    d, (iz, ix) = ndi.distance_transform_edt(~main, return_indices=True)
+    wide = SNOW['width'] * size[iz, ix] * (1 + .35 * n2 + .35 * noise(shape, 5, seed + 411)) - .3; cut = smooth(1, 0, d / (wide + 1.6)) * away * (steep > .5) * land
+    g -= SNOW['depth'] * cut * np.clip(size[iz, ix] - .4, 0, 1.3); G = np.floor(g).astype(np.int32)      # a narrow V for the snow to lie in
+    snow = ((d <= wide) | (up > SNOW['cap'] - SNOW['fringe'] * np.clip(fold, np.interp(up, [4, 26], [-2, -.3]), 2) + 6 * smooth(1.6, 3, steep) * smooth(24, 8, up) + 4 * n2) | ((rimd < 3) & (up > 0))) & land
     bare = shelf & (g - lake_y > 5.2 + 1.5 * n2) & (n2 + .6 * n1 > -.2)          # wind-scoured knolls on the plateau
-    snow = (ndi.gaussian_filter(snow.astype(float), 1.8) > .5) & land & ~lake
-    lab, k = ndi.label(~snow); snow |= (ndi.sum(~snow, lab, range(k + 1)) < 500)[lab] & land & ~lake            # no stray holes
-    lab, k = ndi.label(snow, np.ones((3, 3))); high = ndi.maximum(g - line, lab, range(k + 1)); size = ndi.sum(snow, lab, range(k + 1))
-    snow &= ((np.asarray(high) > 4) & (np.asarray(size) > 150))[lab]              # every patch must hang from a snowfield
-
+    snow &= ~lake; lab, k = ndi.label(~snow); snow |= (ndi.sum(~snow, lab, range(k + 1)) < 6)[lab] & land & ~lake
+    lab, k = ndi.label(snow, np.ones((3, 3))); snow &= (ndi.sum(snow, lab, range(k + 1)) > 60)[lab]
     snow &= ~bare
-    # deep snow buries the roughness under it: fill hollows, feathering out to nothing at the edge
-    inside = smooth(0, 5, ndi.distance_transform_edt(snow)) * smooth(0, 4, ndi.distance_transform_edt(~lake)) * ~shelf
-    g += inside * np.clip(ndi.gaussian_filter(g, 3) + .8 - g, 0, 7); G = np.floor(g).astype(np.int32)
 
     # rivers: extra water from the lake and the snowfields
     extra = np.zeros(shape); extra[lake] = 1.2; extra += .8 * snow
@@ -160,7 +146,7 @@ def paint(f, seed=52, log=print):
     put(under, s_gravel, S('stone'), 2); put(under & (n1 + .5 * n2 > .35) & (slope < .8) & (g > 40), s_sand, S('sandstone'), 2)
     put(under & (n1 < -.9) & (g > 40), S('clay'), S('clay'), 1); put(under & (slope > 1.4), 0)
     put(under & (edge < 45), s_gravel, s_gravel, 2)
-    put(bare, 0); put(snow, s_snow, s_snow, 1); put(snow & (slope < .8) & (sn < .75) & (g < line + 4), s_snowy, s_dirt, 2)
+    put(land & (up > -12 + 5 * n2) & ~snow, 0); put(bare, 0); put(snow, s_snow, s_snow, 1); put(snow & (slope < .8) & (up < 4), s_snowy, s_dirt, 2)
     stream = river | ((near <= 1.5) & land & (G - ndi.minimum_filter(np.where(river, G, 999), 3) <= 1))
     put(stream & ~snow, S('gravel'), S('cobblestone'), 1); put(stream & ~snow & (speck < .35), S('mossy_cobblestone'), S('cobblestone'), 1)
 
