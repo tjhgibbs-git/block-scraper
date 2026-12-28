@@ -18,7 +18,7 @@ python3 check.py island.npz                           # nothing floating or abou
 | Real heightmap input | `real_dem()`: sampled along the spine, it drives *uplift*, so it places peaks and passes but isn't copied |
 | Erosion node | `evolve()`: stream-power incision + slope limits + soil creep at 4, 2, then 1 block per cell |
 | Coast | `finish()`: the eroded land is partly drowned, so valleys become bays and ridges headlands; then beaches, stacks, seabed |
-| Snow / flow masks | `snowfall()` slides snow off steep rock into gullies; `rivers()` routes water |
+| Snow / flow masks | `snowfall()` slides snow off steep rock and down the valleys (tune with `SNOW` in `paint.py`), then the snow fills the roughness under it; `rivers()` routes water |
 | WorldPainter layers | `paint()`: rock tone follows ridges and gullies; cover follows slope |
 | Export | `mcworld.py`: 26.4 region files, checked against a save written by the game |
 

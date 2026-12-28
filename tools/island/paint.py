@@ -15,6 +15,9 @@ def S(name):
     return NAMES.index(name)
 
 
+SNOW = dict(line=144, scale=4., melt=.3, ridge=.8)   # snow line (y), how broad the tongues are, how soon they melt below the line
+
+
 # ---- snow and water ------------------------------------------------------------------------------------------
 @nb.njit(cache=True)
 def snowfall(g, supply, hold, melt):
@@ -30,12 +33,12 @@ def snowfall(g, supply, hold, melt):
         for di in (-1, 0, 1):
             for dj in (-1, 0, 1):
                 d = g[i, j] - g[i + di, j + dj]
-                if d > 0: tot += d ** 2
+                if d > 0: tot += d ** 4
         if tot > 0:
             for di in (-1, 0, 1):
                 for dj in (-1, 0, 1):
                     d = g[i, j] - g[i + di, j + dj]
-                    if d > 0: load[i + di, j + dj] += s * d ** 2 / tot
+                    if d > 0: load[i + di, j + dj] += s * d ** 4 / tot
     return rest
 
 
@@ -108,19 +111,26 @@ def paint(f, seed=52, log=print):
     speck = np.random.default_rng(seed + 9).random(shape)
 
     # snow
-    line = 158 + 9 * n3 - 5 * (gz > 0) - 34 * smooth(-22, 4, rim)
-    supply = 1.5 * smooth(-10, 14, g - line) * land
-    cap = smooth(6, 34, g - line)
-    hold = 2.4 * smooth(1.8 + cap, .7 + cap, slope) + .9 * smooth(.3, 3.5, hollow) + .12 + .5 * cap * smooth(3.4, 2.4, slope)
-    melt = .02 + .9 * smooth(4, -48, g - line) ** 1.4 + .25 * smooth(1, -2, hollow) * smooth(8, -6, g - line)   # tongues survive longest in gullies
-    sn = ndi.gaussian_filter(snowfall(g, supply, hold, melt), .8)
-    snow = (sn > .24 + .08 * n2) & land
+    # It flows over a smoothed copy of the land: valleys steer it, not every little gully, so caps stay whole and tongues broad.
+    gs = ndi.gaussian_filter(g, SNOW['scale']); sz, sx = np.gradient(gs); steep = np.hypot(sx, sz); valley = ndi.gaussian_filter(g, 10) - gs
+    line = SNOW['line'] + 7 * n3 - 5 * (sz > 0) - 34 * smooth(-16, 4, rim)
+    supply = 1.6 * smooth(-10, 14, gs - line) * land
+    cap = smooth(2, 26, gs - line)
+    hold = 2.4 * smooth(1.9 + 1.2 * cap, .8 + 1.2 * cap, steep) + 1.0 * smooth(.3, 4, valley) + .1 + .7 * cap
+    melt = .015 + SNOW['melt'] * smooth(4, -80, gs - line) ** 1.5 + SNOW['ridge'] * smooth(1.1, -1.7, valley) * smooth(30, -7, gs - line)
+    sn = ndi.gaussian_filter(snowfall(gs, supply, hold, melt), 1.6)
+    ribs = (steep > 1.1) & (valley + .5 * n2 < -2.5) & (gs < SNOW['line'] + 6 + 8 * n1) & (rim < 2)     # rock ribs between the tongues
+    snow = (sn > .26 + .04 * n2) & land & ~ribs
     bare = shelf & (g - lake_y > 5.2 + 1.5 * n2) & (n2 + .6 * n1 > -.2)          # wind-scoured knolls on the plateau
-    snow = ndi.binary_opening(ndi.binary_closing(snow, np.ones((3, 3))), np.ones((2, 2))) & land & ~lake
+    snow = (ndi.gaussian_filter(snow.astype(float), 1.8) > .5) & land & ~lake
+    lab, k = ndi.label(~snow); snow |= (ndi.sum(~snow, lab, range(k + 1)) < 500)[lab] & land & ~lake            # no stray holes
     lab, k = ndi.label(snow, np.ones((3, 3))); high = ndi.maximum(g - line, lab, range(k + 1)); size = ndi.sum(snow, lab, range(k + 1))
-    snow &= ((np.asarray(high) > 4) & (np.asarray(size) > 40))[lab]              # every patch must hang from a snowfield
+    snow &= ((np.asarray(high) > 4) & (np.asarray(size) > 150))[lab]              # every patch must hang from a snowfield
 
     snow &= ~bare
+    # deep snow buries the roughness under it: fill hollows, feathering out to nothing at the edge
+    inside = smooth(0, 5, ndi.distance_transform_edt(snow)) * smooth(0, 4, ndi.distance_transform_edt(~lake)) * ~shelf
+    g += inside * np.clip(ndi.gaussian_filter(g, 3) + .8 - g, 0, 7); G = np.floor(g).astype(np.int32)
 
     # rivers: extra water from the lake and the snowfields
     extra = np.zeros(shape); extra[lake] = 1.2; extra += .8 * snow
