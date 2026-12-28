@@ -22,6 +22,10 @@ python3 check.py island.npz                           # nothing floating or abou
 | WorldPainter layers | `paint()`: rock tone follows ridges and gullies; cover follows slope |
 | Export | `mcworld.py`: 26.4 region files, checked against a save written by the game |
 
+The defaults make an island about 1,060 blocks long and 180 wide on average, peaking around y 227. `WIDTH` at the top of
+`terrain.py` widens it without making it longer. `droplets()` and `roughen()` add the small irregular gullies and crags;
+look at the result on foot (`start --render-distance 12`) as well as from afar, since they are what you see up close.
+
 Useful `terrain.py` options, as JSON in the third argument: `seed`, `up` (height), `k` (erosion strength), `steep` / `gentle`
 (slope limits at the crest / on the skirts), `drown` (how far the sea rises). Example: `'{"seed": 23, "up": 6}'`.
 

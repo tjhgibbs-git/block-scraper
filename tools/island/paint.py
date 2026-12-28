@@ -74,7 +74,7 @@ def fill(vol, G, top, sub, depth, tone, tilt, pal, deep, water, seed):
                 if k <= depth[i, j] and sub[i, j]: vol[y, i, j] = sub[i, j]; continue
                 r = ((i * 73856093) ^ (j * 19349663) ^ (y * 83492791) ^ seed) & 1023
                 b = y + tilt[i, j]
-                v = tone[i, j] + .35 * np.sin(b * .47) + .45 * np.sin(b * .19 + 1.3) + (r / 1023 - .5) * 1.1
+                v = tone[i, j] + .35 * np.sin(b * .47) + .45 * np.sin(b * .19 + 1.3) + (r / 1023 - .5) * .45
                 if y < 14: v -= (14 - y) * .5
                 q = int(np.floor(v + n / 2)); vol[y, i, j] = deep if q < 0 else pal[min(q, n - 1)]
             for y in range(h + 1, 63): vol[y, i, j] = water
@@ -98,7 +98,7 @@ def arch(vol, foot, d, rng, ids, warp):
 def paint(f, seed=52, log=print):
     rng = np.random.default_rng(seed); shape = (H, W); t0 = time.time()
     g = f['g'].copy(); low, rim, beach, shelter = (f[k] for k in ('low', 'rim', 'beach', 'shelter'))
-    lake, lake_y = f['lake'], int(f['lake_y'])
+    lake, lake_y, shelf = f['lake'], int(f['lake_y']), f['shelf']
     edge = np.minimum.reduce([np.arange(W)[None] + 0 * g, W - 1 - np.arange(W)[None] + 0 * g, np.arange(H)[:, None] + 0 * g, H - 1 - np.arange(H)[:, None] + 0 * g])
     g = 29.5 + (g - 29.5) * smooth(2, 40, edge)                                  # meet the generated ocean exactly
     G = np.floor(g).astype(np.int32)
@@ -108,20 +108,26 @@ def paint(f, seed=52, log=print):
     speck = np.random.default_rng(seed + 9).random(shape)
 
     # snow
-    line = 142 + 9 * n3 - 5 * (gz > 0) - 34 * smooth(-22, 4, rim)
+    line = 158 + 9 * n3 - 5 * (gz > 0) - 34 * smooth(-22, 4, rim)
     supply = 1.5 * smooth(-10, 14, g - line) * land
     cap = smooth(6, 34, g - line)
     hold = 2.4 * smooth(1.8 + cap, .7 + cap, slope) + .9 * smooth(.3, 3.5, hollow) + .12 + .5 * cap * smooth(3.4, 2.4, slope)
     melt = .02 + .9 * smooth(4, -48, g - line) ** 1.4 + .25 * smooth(1, -2, hollow) * smooth(8, -6, g - line)   # tongues survive longest in gullies
     sn = ndi.gaussian_filter(snowfall(g, supply, hold, melt), .8)
     snow = (sn > .24 + .08 * n2) & land
+    bare = shelf & (g - lake_y > 5.2 + 1.5 * n2) & (n2 + .6 * n1 > -.2)          # wind-scoured knolls on the plateau
     snow = ndi.binary_opening(ndi.binary_closing(snow, np.ones((3, 3))), np.ones((2, 2))) & land & ~lake
     lab, k = ndi.label(snow, np.ones((3, 3))); high = ndi.maximum(g - line, lab, range(k + 1)); size = ndi.sum(snow, lab, range(k + 1))
     snow &= ((np.asarray(high) > 4) & (np.asarray(size) > 40))[lab]              # every patch must hang from a snowfield
 
+    snow &= ~bare
+
     # rivers: extra water from the lake and the snowfields
     extra = np.zeros(shape); extra[lake] = 1.2; extra += .8 * snow
     lev, fall, area = rivers(G, G < SEA, extra, 2300.)
+    for dz, dx in ((0, 1), (1, 0)):                                              # two or three blocks wide
+        a, b = np.roll(lev, (dz, dx), (0, 1)), np.roll(fall, (dz, dx), (0, 1)); m = (lev < 0) & (a >= 0) & (G > a) & (G < a + 5) & ~lake
+        lev = np.where(m, a, lev); fall = np.where(m, b, fall)
     river = lev >= 0; frozen = river & (snow | (rim > 0))
     near = ndi.distance_transform_edt(~river)
     log('snow+rivers %.0fs' % (time.time() - t0), snow.sum(), river.sum())
@@ -144,7 +150,7 @@ def paint(f, seed=52, log=print):
     put(under, s_gravel, S('stone'), 2); put(under & (n1 + .5 * n2 > .35) & (slope < .8) & (g > 40), s_sand, S('sandstone'), 2)
     put(under & (n1 < -.9) & (g > 40), S('clay'), S('clay'), 1); put(under & (slope > 1.4), 0)
     put(under & (edge < 45), s_gravel, s_gravel, 2)
-    put(snow, s_snow, s_snow, 1); put(snow & (slope < .8) & (sn < .75) & (g < line + 4), s_snowy, s_dirt, 2)
+    put(bare, 0); put(snow, s_snow, s_snow, 1); put(snow & (slope < .8) & (sn < .75) & (g < line + 4), s_snowy, s_dirt, 2)
     stream = river | ((near <= 1.5) & land & (G - ndi.minimum_filter(np.where(river, G, 999), 3) <= 1))
     put(stream & ~snow, S('gravel'), S('cobblestone'), 1); put(stream & ~snow & (speck < .35), S('mossy_cobblestone'), S('cobblestone'), 1)
 
@@ -156,7 +162,7 @@ def paint(f, seed=52, log=print):
     # rock: one tonal ramp dark -> light, chosen by strata, height and wetness, so neighbours always blend
     pal = np.array([S(x) for x in ['deepslate[axis=y]', 'cobbled_deepslate', 'tuff', 'tuff', 'stone', 'stone', 'stone', 'andesite', 'andesite', 'diorite']], np.uint8)
     form = np.clip(-1.0 * (ndi.gaussian_filter(g, 3) - g) - .35 * hollow, -2.6, 2.6)      # ridges light, gullies dark
-    tone = 1.0 + .7 * n3 + .5 * n1 + form + 1.0 * smooth(100, 190, g) - 1.6 * smooth(70, 60, g) - .8 * smooth(6, 1, near)
+    tone = 1.0 + .7 * n3 + .7 * n1 + .55 * n2 + .75 * form + 1.0 * smooth(100, 190, g) - 1.6 * smooth(70, 60, g) - .8 * smooth(6, 1, near)
     tone = np.where(ndi.binary_dilation(f['stacks'], iterations=2), .4 + .5 * n1 + .8 * n2, tone)
     vol = np.zeros((TOP, H, W), np.uint8)
     fill(vol, G, top, sub, depth, tone, 9 * fbm(shape, 130, seed + 403, 3), pal, pal[0], s_water, seed)
@@ -175,9 +181,14 @@ def paint(f, seed=52, log=print):
         for dz, dx in ((0, 1), (1, 0), (0, -1), (-1, 0)):                         # raise low banks
             zz_, xx_ = z + dz, x + dx
             if not river[zz_, xx_] and G[zz_, xx_] < a: vol[G[zz_, xx_]:a + 1, zz_, xx_] = s_gravel if not ice else s_snow
-    zz, xx = np.nonzero(lake)
-    for z, x in zip(zz, xx):
-        vol[G[z, x] + 1:lake_y + 1, z, x] = s_water; vol[lake_y, z, x] = s_blue if n2[z, x] > .55 else (S('ice') if n1[z, x] < .3 else s_ice)
+    # lake ice: plates of packed ice between blue cracks, drifted with snow towards the shore
+    q = np.argwhere(lake); c = q[rng.choice(len(q), max(len(q) // 130, 4), replace=False)]
+    from scipy.spatial import cKDTree
+    e = cKDTree(c).query(q + np.stack([2.5 * n2[lake], 2.5 * n1[lake]], 1), 2)[0]; crack = e[:, 1] - e[:, 0] < 1.1
+    edge_d = ndi.distance_transform_edt(lake)
+    for (z, x), k in zip(q, crack):
+        vol[G[z, x] + 1:lake_y, z, x] = s_water; drift = edge_d[z, x] < 2.2 + 3.5 * n2[z, x] or n1[z, x] > 1.05
+        vol[lake_y, z, x] = s_snow if drift else s_blue if k else (S('ice') if n3[z, x] + n2[z, x] > .5 else s_ice)
 
     # arches off exposed headlands
     out = ndi.distance_transform_edt(~land); shore = np.argwhere(land & (G > 70) & (G < 92) & (shelter < .30) & (ndi.minimum_filter(G, 9) < 60)); rng.shuffle(shore); done = []
@@ -256,7 +267,7 @@ if __name__ == '__main__':
     s, ids, rgb = palette_rgb(vol); g = f['g']; tops = np.where((ids == S('water')) & (g < SEA + .5), g, s + 1.)
     pv = sys.argv[3]
     preview.topdown(tops, rgb, SEA + .4, pv + '_top.png')
-    for k, (eye, at) in dict(a=((150, 200, 1000), (740, 80, 500)), b=((1350, 170, 130), (760, 100, 480))).items(): preview.shot(tops, rgb, SEA + .4, eye, at, f'{pv}_{k}.png', (1200, 600), fov=42)
+    for k, (eye, at) in dict(a=((150, 200, 1000), (740, 80, 500)), b=((1350, 170, 130), (760, 100, 480)), c=((980, 225, 250), (870, 130, 480)), d=((640, 90, 760), (760, 120, 520))).items(): preview.shot(tops, rgb, SEA + .4, eye, at, f'{pv}_{k}.png', (1200, 600), fov=42)
     if out != '-':
         if os.path.exists(out): shutil.rmtree(out)
         q = np.argwhere((np.abs(f['u'] - T.PLAINS[4][0]) < .02) & (f['low'] > .9) & (f['d'] > 0)); z, x = q[len(q) // 2]
