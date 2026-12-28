@@ -50,6 +50,7 @@ import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContex
 import net.fabricmc.fabric.api.client.gametest.v1.screenshot.TestScreenshotOptions;
 import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
 import net.fabricmc.fabric.api.client.screen.v1.Screens;
+import net.fabricmc.fabric.impl.client.gametest.world.TestWorldSaveImpl;
 import net.fabricmc.loader.api.FabricLoader;
 
 import dev.blockscraper.core.CommandException;
@@ -140,7 +141,7 @@ final class Commands {
 			case "scale" -> scale(r.integer("scale"));
 			case "lang" -> lang(r.string("code"));
 			case "render-distance" -> renderDistance(r.integer("chunks"));
-			case "world" -> world(r.flag("normal"), r.flag("creative"), r.flag("cheats"));
+			case "world" -> r.args().has("save") ? openSave(Path.of(r.string("save"))) : world(r.flag("normal"), r.flag("creative"), r.flag("cheats"));
 			case "command" -> command(r.string("text"));
 			case "leave" -> leave();
 			case "hud" -> hud(r.flag("on"));
@@ -373,6 +374,30 @@ final class Commands {
 	}
 
 	private static final int JOIN_RENDER_DISTANCE = 5;
+
+	/** Copies an existing world save into this client's saves folder and joins the copy; the original isn't touched. */
+	private JsonElement openSave(Path source) throws Exception {
+		if (world != null) {
+			throw new CommandException("already in a world (run `leave` first)");
+		}
+		if (!Files.isRegularFile(source.resolve("level.dat"))) {
+			throw new CommandException(source + " is not a world save: it has no level.dat");
+		}
+		Path saves = context.computeOnClient(client -> client.getLevelSource().getBaseDir());
+		Path copy = WorldTools.copySave(source, saves);
+		int target = context.computeOnClient(client -> client.options.renderDistance().get());
+		context.runOnClient(client -> client.options.renderDistance().set(Math.min(target, JOIN_RENDER_DISTANCE)));
+		try {
+			world = new TestWorldSaveImpl(context, copy).open();
+			world.getConnection().waitForChunksRender();
+		} finally {
+			context.runOnClient(client -> client.options.renderDistance().set(target));
+		}
+		JsonObject o = new JsonObject();
+		o.addProperty("save", copy.toString());
+		o.addProperty("screen", currentScreen());
+		return o;
+	}
 
 	/** Runs a command on the integrated server with full permissions, e.g. {@code gamemode creative @a}. */
 	private JsonElement command(String text) {

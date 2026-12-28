@@ -136,6 +136,19 @@ final class WorldTools {
 		return server.getWorldPath(LevelResource.DATAPACK_DIR).getParent();
 	}
 
+	/** Copies a world into {@code saves}, replacing only an earlier copy made here. */
+	static Path copySave(Path source, Path saves) throws IOException {
+		Path from = source.toAbsolutePath().normalize();
+		Path to = saves.toAbsolutePath().normalize().resolve("block-scraper-copy-" + from.getFileName());
+		if (to.startsWith(from) || from.startsWith(to)) {
+			throw new CommandException(from + " overlaps the copy that would be made of it");
+		}
+		deleteTree(to);
+		copyTree(from, to);
+		Files.deleteIfExists(to.resolve("session.lock"));
+		return to;
+	}
+
 	private static void copyTree(Path from, Path to) throws IOException {
 		Files.walkFileTree(from, new SimpleFileVisitor<>() {
 			@Override

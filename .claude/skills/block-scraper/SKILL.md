@@ -55,7 +55,7 @@ Reuse the running client across edits; don't `stop`/`start` between iterations. 
 | `player` / `messages` / `problems` | Player state / chat, action bar, titles / logged warnings and errors (`--clear`, `--errors`, `--fail`) |
 | `record <out.gif> <script> [--size WxH] [--fps N]` | Animated demo of a script (e.g. a slider drag); look at a few frames in `<out>.frames/` to check it |
 | `size <w>x<h>` / `scale <n>` / `lang <code>` | Window size, GUI scale (0 = auto), language (e.g. `de_de`) |
-| `world [--flat\|--normal] [--creative]` / `leave` / `hud on\|off` | Throwaway singleplayer world (flat, seed 1, frozen time), F1 |
+| `world [--flat\|--normal] [--creative] [--save DIR]` / `leave` / `hud on\|off` | Throwaway singleplayer world (flat, seed 1, frozen time) or a copy of an existing save, F1 |
 | `command <text> [--check]` | Server command with full permissions; prints its output, `--check` exits 1 if it fails, e.g. `command 'tp @a 0 -60 0 facing 0 -60 10'` |
 | `reload [--resources] [--no-build] [--no-reopen]` | Rebuild + hot swap; `--resources` for textures/lang/sprites |
 | `run steps.txt` | One command per line, `#` comments, stops at the first error |

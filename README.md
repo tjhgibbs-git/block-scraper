@@ -37,7 +37,7 @@ Exit codes: 0 ok, 1 command failed, 2 bad usage, 3 no client running.
 | `close` / `reopen` | Close the screen / build it again with the same args (picks up code changes) |
 | `size <w>x<h>` / `scale <n>` / `lang <code>` | Window size, GUI scale (0 = auto), language (reloads resources) |
 | `render-distance <chunks>` | Render distance, 2-32. Starts at 12 (`start --render-distance N` to change); Fabric's gametest framework alone would leave it at 5 |
-| `world [--flat\|--normal] [--creative\|--cheats]` / `leave` | Throwaway singleplayer world (flat, seed 1, frozen time and weather by default); `--creative` also allows commands |
+| `world [--flat\|--normal] [--creative\|--cheats] [--save DIR]` / `leave` | Throwaway singleplayer world (flat, seed 1, frozen time and weather by default); `--creative` also allows commands. `--save` joins a copy of an existing world |
 | `command <text> [--check]` | Run a command on the integrated server with full permissions (`'tp @a 0 -60 0'`) and print its output. Syntax errors exit 1; with `--check` so does a command that reports failure |
 | `datapack <dir\|zip>` | Copy a datapack into the world, reload, print what failed to load |
 | `player` / `messages [--clear]` / `problems [--errors] [--fail] [--clear]` | Player state / chat, action bar and titles / logged warnings and errors |

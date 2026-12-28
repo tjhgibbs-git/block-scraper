@@ -895,6 +895,7 @@ def build_parser():
     s.add_argument("--normal", action="store_true", help="vanilla default world settings instead")
     s.add_argument("--creative", action="store_true", help="creative mode, commands allowed")
     s.add_argument("--cheats", action="store_true", help="allow commands")
+    s.add_argument("--save", metavar="DIR", help="join a copy of an existing world save instead (the original isn't changed)")
     s = add("command", "Run a command on the integrated server with full permissions (in a world), e.g. 'time set noon'")
     s.add_argument("text")
     s.add_argument("--check", action="store_true", help="exit 1 if the command reports failure, e.g. an `execute if` that doesn't match")
@@ -1046,6 +1047,8 @@ def remote(o):
     if c == "render-distance":
         return "render-distance", {"chunks": o.chunks}
     if c == "world":
+        if o.save:
+            return "world", {"save": str(Path(o.save).resolve())}
         return "world", {"normal": o.normal, "creative": o.creative, "cheats": o.cheats}
     if c == "command":
         return "command", {"text": o.text}
