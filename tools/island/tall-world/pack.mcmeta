@@ -1,0 +1,7 @@
+{
+  "pack": {
+    "description": "Makes the overworld 512 blocks tall: y -256 to 255",
+    "min_format": 129,
+    "max_format": 129
+  }
+}

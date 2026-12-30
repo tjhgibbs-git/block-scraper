@@ -70,22 +70,12 @@ def container(a, names, min_bits, compound):
 
 
 def chunk(cx, cz, vol, y0, names, biome, biome_names, block_entities=()):
-    """vol: [y, 16, 16] ids starting at y0 (a multiple of 16); below it is deepslate over bedrock. biome: same shape."""
+    """vol: [y, 16, 16] ids for the whole height of the world, starting at y0 (a multiple of 16). biome: same shape."""
     sections = []
-    for sy in range(-4, 20):
-        i = sy * 16 - y0
-        if i < 0:
-            a = ['deepslate[axis=y]']; bs = {'palette': [state(a[0])]}
-            if sy == -4:
-                v = np.zeros((16, 16, 16), int); v[0] = 1
-                bs = container(v.ravel(), ['deepslate[axis=y]', 'bedrock'], 4, True)
-            bi = biome[0:16]
-        elif i < vol.shape[0]:
-            bs = container(vol[i:i + 16].ravel(), names, 4, True); bi = biome[i:i + 16]
-        else:
-            bs = {'palette': [state('air')]}; bi = np.broadcast_to(biome[-1:], (16, 16, 16))
-        sections.append({'Y': B(sy), 'block_states': bs, 'biomes': container(bi.ravel(), biome_names, 1, False)})
-    return {'DataVersion': I(DATA_VERSION), 'xPos': I(cx), 'yPos': I(-4), 'zPos': I(cz), 'status': 'minecraft:full',
+    for sy in range(vol.shape[0] // 16):
+        i = sy * 16
+        sections.append({'Y': B(sy + y0 // 16), 'block_states': container(vol[i:i + 16].ravel(), names, 4, True), 'biomes': container(biome[i:i + 16].ravel(), biome_names, 1, False)})
+    return {'DataVersion': I(DATA_VERSION), 'xPos': I(cx), 'yPos': I(y0 // 16), 'zPos': I(cz), 'status': 'minecraft:full',
             'LastUpdate': L(0), 'InhabitedTime': L(0), 'sections': sections, 'block_entities': list(block_entities),
             'block_ticks': [], 'fluid_ticks': [], 'structures': {'References': {}, 'starts': {}}, 'isLightOn': B(0)}
 
@@ -102,7 +92,7 @@ def write_region(path, chunks):
 
 
 def write_meta(root, title, layers, biome, spawn, yaw=0.0):
-    root = Path(root); (root / 'data/minecraft').mkdir(parents=True, exist_ok=True)
+    root = Path(root); shutil.copytree(Path(__file__).parent / 'tall-world', root / 'datapacks/tall-world'); (root / 'data/minecraft').mkdir(parents=True, exist_ok=True)
     (root / 'dimensions/minecraft/overworld/region').mkdir(parents=True, exist_ok=True)
     def save(p, v): (root / p).write_bytes(gzip.compress(nbt(v)))
     save('level.dat', {'Data': {
@@ -111,7 +101,7 @@ def write_meta(root, title, layers, biome, spawn, yaw=0.0):
         'difficulty_settings': {'difficulty': 'peaceful', 'hardcore': B(0), 'locked': B(0)},
         'spawn': {'pos': IA(spawn), 'pitch': F(0), 'yaw': F(yaw), 'dimension': 'minecraft:overworld'},
         'Version': {'Id': I(DATA_VERSION), 'Name': '26.4', 'Series': 'main', 'Snapshot': B(0)},
-        'DataPacks': {'Enabled': ['vanilla'], 'Disabled': []}}})
+        'DataPacks': {'Enabled': ['vanilla', 'file/tall-world'], 'Disabled': []}}})
     noise = lambda k: {'type': 'minecraft:the_' + k, 'generator': {'type': 'minecraft:noise', 'settings': 'minecraft:' + ('nether' if k == 'nether' else 'end'),
              'biome_source': {'type': 'minecraft:multi_noise', 'preset': 'minecraft:nether'} if k == 'nether' else {'type': 'minecraft:the_end'}}}
     save('data/minecraft/world_gen_settings.dat', {'DataVersion': I(DATA_VERSION), 'data': {
