@@ -3,7 +3,7 @@ import sys, time, zlib
 from multiprocessing import get_context
 import numpy as np, numba as nb
 from scipy import ndimage as ndi
-import mcworld as mc, terrain as T
+import mcworld as mc, terrain as T, rivers
 from terrain import fbm, noise, smooth, W, H, SEA, DEEP, BOTTOM, PEAK
 
 X0, Z0, TOP = -W // 2, -H // 2, 512       # the world runs from y -256 to 255; heights here count from its bottom
@@ -30,28 +30,6 @@ def couloirs(g, sea, supply, melt):
         c = order[k]; a[c] = max(a[c] - m[c], 0.0)
         if rec[c] != c: a[rec[c]] += a[c]
     return a.reshape(g.shape)
-
-
-@nb.njit(cache=True)
-def rivers(G, sea, extra, need):
-    """Water level per river cell (or -1) and the level it falls from. Rivers are never higher than their banks."""
-    Hh, Ww = G.shape; rec, order, f = T.flow(G.astype(np.float64), sea, 0.0)
-    a = np.zeros(G.size); e = extra.ravel(); g = G.ravel()
-    for c in order: a[c] = 1 + e[c]
-    for m in range(len(order) - 1, -1, -1):
-        c = order[m]
-        if rec[c] != c: a[rec[c]] += a[c]
-    lev = np.full(G.size, -1, np.int32); top = np.full(G.size, -1, np.int32)
-    for m in range(len(order) - 1, -1, -1):
-        c = order[m]
-        if a[c] < need or g[c] <= SEA: continue
-        i, j = c // Ww, c % Ww
-        lo = g[c] - 1
-        if top[c] >= 0: lo = min(lo, top[c])
-        lev[c] = max(lo, SEA); r = rec[c]
-        if top[c] < 0: top[c] = lev[c]
-        if r != c: top[r] = lev[c] if top[r] < 0 else min(top[r], lev[c])
-    return lev.reshape(G.shape), top.reshape(G.shape), a.reshape(G.shape)
 
 
 # ---- columns -------------------------------------------------------------------------------------------------
@@ -127,13 +105,15 @@ def paint(f, seed=52, log=print):
     snow &= ~bare
 
     # rivers: extra water from the lake and the snowfields
-    extra = np.zeros(shape); extra[lake] = 1.2; extra += .8 * snow
-    lev, fall, area = rivers(G, ~land, extra, 3600.)
-    for dz, dx in ((0, 1), (1, 0)):                                              # two or three blocks wide
-        a, b = np.roll(lev, (dz, dx), (0, 1)), np.roll(fall, (dz, dx), (0, 1)); m = (lev < 0) & (a >= 0) & (G > a) & (G < a + 5) & ~lake
-        lev = np.where(m, a, lev); fall = np.where(m, b, fall)
-    river = lev >= 0; frozen = river & (snow | (rim > 0))
-    near = ndi.distance_transform_edt(~river)
+    extra = np.zeros(shape); extra[lake] = 3.; extra += .8 * snow
+    avoid = ndi.gaussian_filter((f['stacks'] | f['fin'] | (f['roof'] > 1)).astype(float), 3) * 2
+    g, rv = rivers.carve(g, ~land, avoid, land & ~snow & (gs < line - 16), extra, lake, lake_y, f['quiet'], seed, log)
+    river, lev, fall = rv['river'], rv['lev'], rv['top']; G = np.floor(g).astype(np.int32); land = (G > SEA) | (river & (lev > SEA)); snow &= ~river
+    snow &= ~((ndi.distance_transform_edt(~river) < 32) & (g < line - 45))         # no scraps of snow around the spring heads
+    lab, k = ndi.label(snow, np.ones((3, 3))); snow &= (ndi.sum(snow, lab, range(k + 1)) > 60)[lab]
+    gz, gx = np.gradient(ndi.gaussian_filter(g, 1.2)); slope = np.hypot(gx, gz); broad = ndi.gaussian_filter(g, 7); hollow = broad - g
+    frozen = river & (ndi.distance_transform_edt(~snow) < 2.5) & (gs > line - 10)
+    near = np.where(river, 0, ndi.distance_transform_edt(~river)); wetness = smooth(5, 1, near)
     log('snow+rivers %.0fs' % (time.time() - t0), snow.sum(), river.sum())
 
     # surface
@@ -154,8 +134,19 @@ def paint(f, seed=52, log=print):
     wetd = SEA - g; under = ~land & ~sand & (wetd < DEEP - 5 + 3 * n2)              # sediment near the island; the open sea floor is bare stone
     put(under & (slope < 1.1) & (n2 + .4 * n1 > -.35), s_gravel, s_stone, 2); put(under & (n1 + .5 * n2 > .35) & (slope < .8), s_sand, S('sandstone'), 2)
     put(land & (up > -12 + 5 * n2) & ~snow, 0); put(bare, 0); put(snow, s_snow, s_snow, 1); put(snow & (slope < .8) & (up < 4), s_snowy, s_dirt, 2)
-    stream = river | ((near <= 1.5) & land & (G - ndi.minimum_filter(np.where(river, G, 999), 3) <= 1))
-    put(stream & ~snow, S('gravel'), S('cobblestone'), 1); put(stream & ~snow & (speck < .35), S('mossy_cobblestone'), S('cobblestone'), 1)
+    # stream beds: gravel, sand and clay where the water is slow, cobbles and bare rock where it is fast; banks only in patches
+    calm = rv['qt'] > .4; fast = rv['fall'] >= 2; bar = ndi.gaussian_filter(noise(shape, 7, seed + 440), 1)
+    put(river & ~snow, s_gravel, S('cobblestone'), 2); put(river & calm & (bar > .1), s_sand, S('sandstone'), 2); put(river & calm & (rv['depth'] > 2) & (bar < -.25), S('clay'), S('clay'), 1)
+    put(river & fast & ~calm, S('cobblestone'), S('stone'), 2); put(river & fast & ~calm & (speck < .3), S('mossy_cobblestone'), S('stone'), 1); put(river & fast & ~calm & (speck > .75), S('andesite'), S('stone'), 1)
+    mix = np.random.default_rng(seed + 13).random(shape); bed_ = river & ~snow
+    put(bed_ & (mix < .16), S('andesite'), s_stone, 1); put(bed_ & (mix > .93), S('diorite'), s_stone, 1); put(bed_ & (mix > .16) & (mix < .26), S('mossy_cobblestone'), s_stone, 1)      # a mottled bed reads through the water
+    put(rv['bar'] & land & ~snow, s_gravel, S('cobblestone'), 2); put(rv['bar'] & land & calm & ~snow & (bar > -.1), s_sand, S('sandstone'), 2); put(rv['bar'] & land & ~snow & (mix < .12), S('andesite'), S('cobblestone'), 1)
+    put(rv['rock'], S('mossy_cobblestone'), S('cobblestone'), 2); put(rv['rock'] & (speck < .5), S('stone'), S('stone'), 2)
+    shore = land & ~river & ~snow & ~sand & (rv['e'] < 1.6 + 1.6 * bar) & (rv['e'] > 0) & ~rv['rock'] & ~rv['bar']
+    put(shore & (bar > .25) & (slope < 1.6), s_gravel, S('cobblestone'), 1); put(shore & ~calm & (slope > 1.0) & (speck < .4), S('mossy_cobblestone'), S('cobblestone'), 1)
+    put(land & ~river & ~snow & ~sand & ~shore & ~rv['bar'] & ~rv['rock'] & (rv['e'] < 5 + 4 * bar) & (slope < 1.5) & (alt < 130) & (bar < .35), S('moss_block'), s_dirt, 1)
+    put(land & ~river & ~snow & ~sand & ~rv['bar'] & ~rv['rock'] & (rv['e'] < 7) & (rv['e'] > .6 + bar) & (slope < .75) & (alt < 130), s_grass, s_dirt, 2)
+    stream = river | (near < 2)
 
     # cover reaches as deep as the drop to the lowest neighbour, so steps never show what is underneath
     drop = np.clip(G - ndi.minimum_filter(G, 3), 0, 9)
@@ -183,15 +174,13 @@ def paint(f, seed=52, log=print):
     layer = np.array([0] + [S(f'snow[layers={k}]') for k in range(1, 8)], np.uint8); L = np.where(top[zz, xx] == s_snowy, np.maximum(L, 1), L)
     vol[G[zz, xx] + 1, zz, xx] = layer[L]
 
-    # water: rivers step down with their bed; where the bed drops, falling water fills the gap
-    s_fall, s_ice, s_blue = S('water[level=8]'), S('packed_ice'), S('blue_ice')
+    # water: pools of source blocks; under each lip one flowing block and then falling water, which is what Minecraft itself would settle on
+    s_lip, s_fall, s_ice, s_blue = S('water[level=1]'), S('water[level=8]'), S('packed_ice'), S('blue_ice')
     for z, x in np.argwhere(river):
-        a, b = lev[z, x], max(lev[z, x], fall[z, x]); ice = frozen[z, x]
-        vol[a + 1:max(b, G[z, x]) + 1, z, x] = 0
-        vol[a, z, x] = s_ice if ice else s_water; vol[a + 1:b + 1, z, x] = (s_blue if speck[z, x] < .4 else s_ice) if ice else s_fall
-        for dz, dx in ((0, 1), (1, 0), (0, -1), (-1, 0)):                         # raise low banks
-            zz_, xx_ = z + dz, x + dx
-            if not river[zz_, xx_] and G[zz_, xx_] < a: vol[G[zz_, xx_]:a + 1, zz_, xx_] = s_gravel if not ice else s_snow
+        a, b = lev[z, x], fall[z, x]; ice = frozen[z, x]
+        vol[G[z, x] + 1:a + 1, z, x] = s_water
+        if ice: vol[a, z, x] = s_ice
+        if b > a: vol[a + 1:b, z, x] = s_ice if ice else s_fall; vol[b, z, x] = s_ice if ice else s_lip
     # lake ice: plates of packed ice between blue cracks, drifted with snow towards the shore
     q = np.argwhere(lake); c = q[rng.choice(len(q), max(len(q) // 130, 4), replace=False)]
     from scipy.spatial import cKDTree
@@ -209,7 +198,7 @@ def paint(f, seed=52, log=print):
 
     soft = np.array([n.startswith(('sand', 'gravel', 'water', 'snow', 'short', 'air')) for n in NAMES] + [False] * (256 - len(NAMES)))
     leaning = overhang(vol, G, base, crown, reach, uz / un, ux / un, 9 * fbm(shape, 60, seed + 431, 2), soft, S('stone'))
-    box = vol[SEA - 4:SEA + PEAK + 8]; lab, _n = ndi.label((box > 0) & (box != s_water)); held = np.zeros(_n + 1, bool); held[lab[0]] = True; held[0] = True
+    box = vol[SEA - 4:SEA + PEAK + 8]; lab, _n = ndi.label((box > 0) & ~np.isin(box, [s_water, s_lip, s_fall])); held = np.zeros(_n + 1, bool); held[lab[0]] = True; held[0] = True
     box[~held[lab]] = 0; del lab                                                 # crumbs that hang on to nothing
     log('blocks in leaning cliffs', leaning)
 
@@ -220,19 +209,25 @@ def paint(f, seed=52, log=print):
     def plant(m, name): zz, xx = np.nonzero(m & turf & (vol[G + 1, np.arange(H)[:, None], np.arange(W)[None]] == 0)); vol[G[zz, xx] + 1, zz, xx] = S(name)
     plant((r2 < .10 + .22 * (patch > 0)) & (alt < 140), 'short_grass')
 
+    plant((near < 7) & (patch > .1) & (r2 > .955) & (alt < 90), 'bush'); plant((near < 4) & (r2 < .02) & (alt < 60), 'firefly_bush')
+    plant((near < 6) & (r2 > .5) & (r2 < .72) & (alt < 130), 'short_grass'); plant((near > 1) & (near < 9) & (r2 > .9) & (alt < 130), 'fern')
+
     # under water
     depth_w = SEA - G; bed = ~land & np.isin(top, [s_sand, s_gravel])
     zz, xx = np.nonzero(bed & (depth_w > 1) & (depth_w < 22) & (n1 > -.1) & (r2 < .28)); vol[G[zz, xx] + 1, zz, xx] = S('seagrass')
     for z, x in np.argwhere(bed & (depth_w > 7) & (depth_w < 30) & (n2 > .75) & (n3 > 0) & (r2 > .90) & (edge > 60)):
         h = int((depth_w[z, x] - 2) * (.25 + .5 * speck[z, x])); vol[G[z, x] + 1:G[z, x] + h, z, x] = S('kelp_plant'); vol[G[z, x] + h, z, x] = S('kelp[age=25]')
 
+    zz, xx = np.nonzero(river & ~frozen & (lev - G > 1) & (rv['fall'] < 3) & (r2 < .3) & (n2 > -.2) & (fall == lev)); vol[G[zz, xx] + 1, zz, xx] = S('seagrass')
+
     # biomes, one per column
     bn = ['ocean', 'lukewarm_ocean', 'beach', 'taiga', 'meadow', 'snowy_slopes', 'grove', 'frozen_peaks']
     bi = np.zeros(shape, np.uint8); B = lambda k: bn.index(k)
     bi[(ndi.distance_transform_edt(~land) + 8 * n1 < 62)] = B('lukewarm_ocean'); bi[land] = B('meadow')
     bi[sand & land] = B('beach'); bi[land & (g > line - 16)] = B('grove'); bi[snow | (rim > 0)] = B('snowy_slopes'); bi[snow & (alt > 190)] = B('frozen_peaks')
+    bi[(near < 4) & ~snow & ~frozen] = B('lukewarm_ocean')                       # the same clear blue as the sea, and it never freezes
     log('painted %.0fs' % (time.time() - t0), 'states', len(NAMES))
-    return vol, bi, ['minecraft:' + b for b in bn], dict(G=G, snow=snow, river=river, slope=slope)
+    return vol, bi, ['minecraft:' + b for b in bn], dict(G=G, snow=snow, river=river, slope=slope, lev=lev, R=rv['R'], frozen=frozen)
 
 
 # ---- export --------------------------------------------------------------------------------------------------

@@ -19,12 +19,17 @@ python3 check.py island.npz                           # nothing floating or abou
 | Erosion node | `evolve()`: stream-power incision + slope limits + soil creep at 4, 2, then 1 block per cell |
 | Cliffs in the slopes | `scarps()` and `roughen()`; `overhang()` in `paint.py` lets patches of high wall lean out |
 | Coast | `geology()` lays hard rock bands and joints across the island; `marine()` lets the sea work at them (see below) |
-| Snow / flow masks | `couloirs()` traces the drainage lines below the caps and `paint()` cuts them into narrow snow-filled gullies (tune with `SNOW`); `rivers()` routes water |
+| Snow masks | `couloirs()` traces the drainage lines below the caps and `paint()` cuts them into narrow snow-filled gullies (tune with `SNOW`) |
+| Rivers | `rivers.py`: traced from spring to sea, bent, given a stepped profile (pools, cascades, falls), then carved with bars, boulders and banks |
 | WorldPainter layers | `paint()`: rock tone follows ridges and gullies; cover follows slope |
 | Export | `mcworld.py`: 26.4 region files, checked against a save written by the game |
 
 `WIDTH` at the top of `terrain.py` widens the island without making it longer, `PEAK` is the height of the summit above the sea.
 Look at the result on foot (`start --render-distance 12`) as well as from afar.
+
+**Rivers** always reach the sea, over a beach or as a waterfall off a cliff. Pools are source blocks; each drop is at least two
+blocks and built as Minecraft itself would leave it (`water[level=1]` at the lip, falling water below), so nothing moves when a
+neighbour is changed. `check.py` follows every river to the sea and simulates the water rules.
 
 **Why the arches and stacks are where they are.** Bands of harder rock run obliquely through the island, crossed by joints
 (cracks). `fetch()` measures how open each piece of coast is to the swell, `arrival()` cuts the coast back at a speed set by
